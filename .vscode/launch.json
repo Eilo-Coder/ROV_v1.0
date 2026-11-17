@@ -1,0 +1,68 @@
+{
+    // 使用 IntelliSense 了解相关属性。
+    // 悬停以查看现有属性的描述。
+    // 欲了解更多信息，请访问: https://go.microsoft.com/fwlink/?linkid=830387
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "ST-Link", // 配置名称，显示在调试下拉菜单
+            "cwd": "${workspaceFolder}", // 工作目录
+            "executable": "${workspaceFolder}/build/Debug/ROV_v1.0.elf", // 待调试的固件文件
+            "request": "launch", // launch = 烧录并启动调试
+            "type": "cortex-debug", // 使用 Cortex-Debug 扩展
+            "device": "STM32F405VG", // 目标芯片型号
+            "svdFile": "STM32F405.svd", // SVD 外设寄存器描述文件
+            "runToEntryPoint": "main", // 上电后运行到 main 函数
+            "showDevDebugOutput": "raw", // 显示原始调试输出
+            "servertype": "openocd", // GDB Server 类型
+            "configFiles": [
+                "${workspaceFolder}/openocd_stlink.cfg"
+            ], // OpenOCD 配置文件
+            "rtos": "FreeRTOS", // 启用 FreeRTOS 线程感知调试
+            "liveWatch": { // 实时变量监视
+                "enabled": true, // 启用实时监视
+                "samplesPerSecond": 4 // 每秒采样 4 次
+            }
+        },
+        {
+            "name": "DAP-Link", // 配置名称，显示在调试下拉菜单
+            "cwd": "${workspaceFolder}", // 工作目录
+            "executable": "${workspaceFolder}/build/Debug/ROV_v1.0.elf", // 待调试的固件文件
+            "request": "launch", // launch = 烧录并启动调试
+            "type": "cortex-debug", // 使用 Cortex-Debug 扩展
+            "device": "STM32F405VG", // 目标芯片型号
+            "svdFile": "STM32F405.svd", // SVD 外设寄存器描述文件
+            "runToEntryPoint": "main", // 上电后运行到 main 函数
+            "showDevDebugOutput": "raw", // 显示原始调试输出
+            "servertype": "openocd", // GDB Server 类型
+            "configFiles": [
+                "${workspaceFolder}/openocd_dap.cfg"
+            ], // OpenOCD 配置文件
+            "rtos": "FreeRTOS", // 启用 FreeRTOS 线程感知调试
+            "liveWatch": { // 实时变量监视
+                "enabled": true, // 启用实时监视
+                "samplesPerSecond": 4 // 每秒采样 4 次
+            }
+        },
+        {
+            "name": "JLink", // 配置名称，显示在调试下拉菜单
+            "cwd": "${workspaceFolder}", // 工作目录
+            "executable": "${workspaceFolder}/build/Debug/ROV_v1.0.elf", // 待调试的固件文件
+            "request": "launch", // launch = 烧录并启动调试
+            "type": "cortex-debug", // 使用 Cortex-Debug 扩展
+            "device": "STM32F405VG", // 目标芯片型号
+            "svdFile": "STM32F405.svd", // SVD 外设寄存器描述文件
+            "runToEntryPoint": "main", // 上电后运行到 main 函数
+            "showDevDebugOutput": "raw", // 显示原始调试输出
+            "servertype": "openocd", // GDB Server 类型
+            "configFiles": [
+                "${workspaceFolder}/openocd_jlink.cfg"
+            ], // OpenOCD 配置文件
+            "rtos": "FreeRTOS", // 启用 FreeRTOS 线程感知调试
+            "liveWatch": { // 实时变量监视
+                "enabled": true, // 启用实时监视
+                "samplesPerSecond": 4 // 每秒采样 4 次
+            }
+        }
+    ]
+}

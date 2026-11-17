@@ -1,0 +1,76 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build & Flash",
+            "detail": "编译项目并通过 OpenOCD 烧录（Debug）",
+            "type": "shell",
+            "command": "cmake --build build/Debug && openocd -f ${workspaceFolder}/${input:probeType} -c \"program build/Debug/basic_framework.elf verify reset exit\"",
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "options": {
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": ["/c"]
+                }
+            },
+            "presentation": {
+                "reveal": "always",
+                "focus": false,
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Flash Only",
+            "detail": "仅烧录已编译好的固件（Debug）",
+            "type": "shell",
+            "command": "openocd",
+            "args": [
+                "-f", "${workspaceFolder}/${input:probeType}",
+                "-c", "program build/Debug/basic_framework.elf verify reset exit"
+            ],
+            "options": {
+                "shell": {
+                    "executable": "cmd.exe",
+                    "args": ["/c"]
+                }
+            },
+            "presentation": {
+                "reveal": "always",
+                "focus": false,
+                "panel": "dedicated"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Build",
+            "detail": "仅编译项目（Debug）",
+            "type": "cmake",
+            "command": "build",
+            "targets": ["all"],
+            "preset": "Debug",
+            "group": "build",
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            }
+        }
+    ],
+    "inputs": [
+        {
+            "id": "probeType",
+            "type": "pickString",
+            "description": "选择调试器 / Select Debug Probe",
+            "options": [
+                "openocd_stlink.cfg",
+                "openocd_dap.cfg",
+                "openocd_jlink.cfg"
+            ],
+            "default": "openocd_stlink.cfg"
+        }
+    ]
+}
