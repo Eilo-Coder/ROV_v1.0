@@ -57,6 +57,10 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define MS5837_SCL_Pin GPIO_PIN_10
+#define MS5837_SCL_GPIO_Port GPIOB
+#define MS5837_SDA_Pin GPIO_PIN_11
+#define MS5837_SDA_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
 

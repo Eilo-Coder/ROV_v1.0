@@ -5,7 +5,7 @@
             "label": "Build & Flash",
             "detail": "编译项目并通过 OpenOCD 烧录（Debug）",
             "type": "shell",
-            "command": "cmake --build build/Debug && openocd -f ${workspaceFolder}/${input:probeType} -c \"program build/Debug/basic_framework.elf verify reset exit\"",
+            "command": "cmake --build build/Debug && openocd -f ${workspaceFolder}/${input:probeType} -c \"program build/Debug/ROV_v1.0.elf verify reset exit\"",
             "group": {
                 "kind": "build",
                 "isDefault": true
@@ -30,7 +30,7 @@
             "command": "openocd",
             "args": [
                 "-f", "${workspaceFolder}/${input:probeType}",
-                "-c", "program build/Debug/basic_framework.elf verify reset exit"
+                "-c", "program build/Debug/ROV_v1.0.elf verify reset exit"
             ],
             "options": {
                 "shell": {

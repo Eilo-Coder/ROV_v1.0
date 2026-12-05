@@ -12,7 +12,7 @@
             "type": "cortex-debug", // 使用 Cortex-Debug 扩展
             "device": "STM32F405VG", // 目标芯片型号
             "svdFile": "STM32F405.svd", // SVD 外设寄存器描述文件
-            "runToEntryPoint": "main", // 上电后运行到 main 函数
+            "runToEntryPoint": "osKernelStart", // 停在调度器启动前：任务已创建，能看到全部线程
             "showDevDebugOutput": "raw", // 显示原始调试输出
             "servertype": "openocd", // GDB Server 类型
             "configFiles": [
@@ -32,7 +32,11 @@
             "type": "cortex-debug", // 使用 Cortex-Debug 扩展
             "device": "STM32F405VG", // 目标芯片型号
             "svdFile": "STM32F405.svd", // SVD 外设寄存器描述文件
-            "runToEntryPoint": "main", // 上电后运行到 main 函数
+            // ⚠️ 原来写的是 "main"，那会停在 main 入口——此时 MX_FREERTOS_Init() 还没执行，
+            //    任务一个都没创建、调度器也没启动，所以 FreeRTOS 线程视图里只有 1 个主线程。
+            //    改成 osKernelStart：停在调度器启动前，任务已全部创建，能看到全部线程。
+            //    想观察真实线程切换，就在任务函数里打断点（如 Imu_Task / Led_Task）。
+            "runToEntryPoint": "osKernelStart",
             "showDevDebugOutput": "raw", // 显示原始调试输出
             "servertype": "openocd", // GDB Server 类型
             "configFiles": [
@@ -52,7 +56,7 @@
             "type": "cortex-debug", // 使用 Cortex-Debug 扩展
             "device": "STM32F405VG", // 目标芯片型号
             "svdFile": "STM32F405.svd", // SVD 外设寄存器描述文件
-            "runToEntryPoint": "main", // 上电后运行到 main 函数
+            "runToEntryPoint": "osKernelStart", // 停在调度器启动前：任务已创建，能看到全部线程
             "showDevDebugOutput": "raw", // 显示原始调试输出
             "servertype": "openocd", // GDB Server 类型
             "configFiles": [
