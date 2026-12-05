@@ -138,10 +138,10 @@ const osThreadAttr_t AnoSendTask_attributes = {
   .stack_size = 1024 * 4,
   .priority = (osPriority_t) osPriorityLow,
 };
-/* Definitions for StartNetSendTas */
-osThreadId_t StartNetSendTasHandle;
-const osThreadAttr_t StartNetSendTas_attributes = {
-  .name = "StartNetSendTas",
+/* Definitions for StartNetSendTask */
+osThreadId_t StartNetSendTaskHandle;
+const osThreadAttr_t StartNetSendTask_attributes = {
+  .name = "StartNetSendTask",
   .stack_size = 512 * 4,
   .priority = (osPriority_t) osPriorityNormal2,
 };
@@ -472,8 +472,8 @@ void MX_FREERTOS_Init(void) {
   /* creation of AnoSendTask */
   AnoSendTaskHandle = osThreadNew(AnoSend_Task, NULL, &AnoSendTask_attributes);
 
-  /* creation of StartNetSendTas */
-  StartNetSendTasHandle = osThreadNew(NetSend_Task, NULL, &StartNetSendTas_attributes);
+  /* creation of StartNetSendTask */
+  StartNetSendTaskHandle = osThreadNew(NetSend_Task, NULL, &StartNetSendTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */

@@ -42,7 +42,7 @@
             "configFiles": [
                 "${workspaceFolder}/openocd_dap.cfg"
             ], // OpenOCD 配置文件
-            "rtos": "FreeRTOS", // 启用 FreeRTOS 线程感知调试
+            // "rtos": "FreeRTOS", // 启用 FreeRTOS 线程感知调试
             "liveWatch": { // 实时变量监视
                 "enabled": true, // 启用实时监视
                 "samplesPerSecond": 4 // 每秒采样 4 次
