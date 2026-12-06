@@ -66,24 +66,21 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     BSP/Src/bsp_gpio.c
     BSP/Src/bsp_adc.c
     BSP/Src/bsp_pwm.c
+    BSP/Src/bsp_dshot.c
     BSP/Src/bsp_spi.c
     BSP/Src/bsp_uart.c
     BSP/Src/bsp_can.c
     BSP/Src/bsp_dwt.c
 
-    # ---------------- Components：算法与设备（迁移到位后放开） ----------------
-    # Components/Algorithm/Src/PID.c
-    # Components/Algorithm/Src/Ramp.c
-    # Components/Algorithm/Src/Quaternion.c
-    # Components/Algorithm/Src/Kalman_Filter.c
+    # ---------------- Components：算法与设备 ----------------
+    Components/Algorithm/Src/PID.c
     Components/Algorithm/Src/LPF.c
     Components/Algorithm/Src/Attitude.c
-    # Components/Algorithm/Src/RLS.c
-    # Components/Algorithm/Src/CRC.c
-    # Components/Device/Src/Bmi088.c
     Components/Device/Src/Bmi088.c
     Components/Device/Src/Remote_Control.c
-     Components/Device/Src/MiniPC.c
+    Components/Device/Src/MiniPC.c
+    Components/Device/Src/MS5837.c
+    Components/Device/Src/AnoDT.c
 )
 
 # Add include paths

@@ -18,7 +18,6 @@ extern osMessageQueueId_t RovStatusQueueHandle;         /* 1 × 80  */
 
 /* ---------- 输入源 ---------- */
 extern osMessageQueueId_t SbusMessageQueueHandle;       /* 1 × 34  */
-extern osMessageQueueId_t HostMessageQueueHandle;       /* 1 × 11  */
 extern osMessageQueueId_t AnoRemoteRxQueueHandle;       /* 1 × 32  */
 extern osMessageQueueId_t RadarMessageQueueHandle;      /* 1 × 16  */
 

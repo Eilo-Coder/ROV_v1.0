@@ -43,10 +43,14 @@ void Remote_Task(void *argument)
 
     for (;;)
     {
-        if (Remote_Data_Check())
-        {
-            Remote_Publish();
-        }
+        /* ⚠️ 必须无条件发布，不能写成 if (Remote_Data_Check()) { Remote_Publish(); }
+           SBUS_TrackLink 每次调用都会更新 ConnectState，失联后它会变成 0；
+           但如果只在收到帧时才发布，这个 0 永远刷不进队列，Control_Task 会一直
+           看到旧的 Connect=1 —— SBUS 就永久霸占控制源，拔掉遥控器后上位机再也
+           抢不回控制权。host_task 的 Host_Publish 也是同样的无条件发布写法。 */
+        (void)Remote_Data_Check();
+        Remote_Publish();
+
         tick += PERIOD_REMOTE_MS;
         osDelayUntil(tick);
     }

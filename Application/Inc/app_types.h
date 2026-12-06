@@ -164,22 +164,6 @@ typedef struct
     uint8_t Connect;
 } SbusMsg_t;
 
-/** 上位机指令 —— Item Size 11。 */
-typedef struct
-{
-    uint8_t MoveFront;
-    uint8_t MoveBack;
-    uint8_t MoveLeft;
-    uint8_t MoveRight;
-    uint8_t MoveLeftTurn;
-    uint8_t MoveRightTurn;
-    uint8_t MoveUp;
-    uint8_t MoveDown;
-    uint8_t CtrlStatus;
-    uint8_t LedCtrl;
-    uint8_t MoveNull;
-} HostReceiveMsg_t;
-
 /** ANO 遥控通道 —— Item Size 32。 */
 typedef struct
 {
@@ -216,7 +200,6 @@ _Static_assert(sizeof(RadarMsg_t)     == 16,  "RadarMsg_t 必须 16 字节");
 _Static_assert(sizeof(RovControl_t)   == 52,  "RovControl_t 必须 52 字节");
 _Static_assert(sizeof(RovStatus_t)    == 80,  "RovStatus_t 必须 80 字节");
 _Static_assert(sizeof(SbusMsg_t)      == 34,  "SbusMsg_t 必须 34 字节");
-_Static_assert(sizeof(HostReceiveMsg_t) == 11, "HostReceiveMsg_t 必须 11 字节");
 _Static_assert(sizeof(AnoRemoteMsg_t) == 32,  "AnoRemoteMsg_t 必须 32 字节");
 _Static_assert(sizeof(UsartData_TypeDef) == 201, "UsartData_TypeDef 必须 201 字节");
 

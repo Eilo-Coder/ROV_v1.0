@@ -26,7 +26,113 @@
 /* ---------------- 定深保护（防止贴水面/触底持续顶推力） ---------------- */
 #define DEPTH_MIN_TARGET         0.5f
 #define DEPTH_MAX_TARGET         8.0f
-#define DEPTH_BOUNDARY_MARGIN    0.5f
+
+/* ============================ 推进器 / DShot ============================ */
+
+/* ---------------- DShot 速率与电调预热 ---------------- */
+
+/**
+ * DShot 速率，必须与电调固件配置一致。不确定就先试 300（兼容性最好）。
+ * ⚠️ 600 在本板无法精确产生（TIM3 只有 84 MHz），驱动会自动降到 300
+ *    并把 BSP_DShot_RateDowngraded 置 1 —— 烧录后请确认这个标志。
+ */
+#define DSHOT_RATE               300U
+
+/**
+ * 电调上电预热时长（ms）。这段期间只发"零油门"帧，不做任何闭环。
+ * 电调上电后需要连续收到一段零油门帧才会解锁，否则后续指令会被忽略。
+ * 旧工程用的是 osDelay(4000)，这里保持一致。预热期间 Move_Task 照常空转，
+ * 不会阻塞其它任务。
+ */
+#define DSHOT_ARM_TIME_MS        4000U
+
+/* ---------------- 推进器开环安全限制 ---------------- */
+
+/**
+ * 推进器输出总上限（0~1）。首次上电调试时建议先设成 0.2~0.3，
+ * 确认方向和量程都对之后再放到 1.0。
+ * ⚠️ 这个值直接乘在最终 DShot 推力上，是最有效的"限速保险"。
+ */
+#define THRUSTER_OUTPUT_SCALE    0.30f
+
+/**
+ * 电压补偿区间（V）。区间内按当前电压放大推力，补偿电池放电造成的推力下降。
+ * 系数来自旧工程实测标定（18~26 V），换电池节数或推进器前必须复核。
+ */
+#define VOLT_COMP_MIN_V          18.0f
+#define VOLT_COMP_MAX_V          26.0f
+#define VOLT_COMP_GAIN           0.7f
+
+/**
+ * 近水面抑制：深度小于此值时按比例衰减 Pitch / Roll 输出，
+ * 减少接近水面时推力与吸气的耦合振荡。设为 0 关闭。
+ */
+#define NEAR_SURFACE_DEPTH       10.0f
+
+/* ============================ 四轴 PID 参数 ============================ */
+/*
+ * ⚠️⚠️ 这些值**照搬自旧工程 config/WBROV_XE/config.h**，但有三个前提已经变了，
+ *      所以**不能直接认为它们在新板上可用**，必须重新整定：
+ *
+ *   1. 旧工程的 IMU 角度来自闭源 AHRS 库（libahrs.a），**无法确认它返回弧度还是度**。
+ *      本工程统一用**角度制**（Attitude_Info.*_deg）。如果旧库返回的是弧度，
+ *      那么这些 Kp/Kd 相当于在"误差小 57.3 倍"的前提下整定的，搬到角度制后会**偏强 57 倍**，
+ *      表现为剧烈振荡。**所以首次上电必须把 THRUSTER_OUTPUT_SCALE 调小，并从很小的 Kp 起步。**
+ *   2. 旧工程的 PID_Calc() 和本工程的 PID_Calculate() 积分语义不同
+ *      （旧的是 Iout += Ki*e 并限幅 Iout；新的是 Integral += e 并限幅 Integral，
+ *       再 Iout = Ki * Integral）。为此下方 PID_*_LIMIT_INTEGRAL 已按
+ *       "旧 max_iout / Ki" 换算，保证积分饱和点一致。
+ *   3. 旧工程周期 5 ms，本工程 PERIOD_MOVE_MS 也是 5 ms，这一点一致。
+ *
+ * 整定顺序建议：先 Kp（从小到大到刚好不振荡）→ 再 Kd（压振荡）→ 最后 Ki（消静差）。
+ */
+
+/* ---- 深度环 ---- */
+#define PID_DEPTH_KP             20.0f
+#define PID_DEPTH_KI             0.0f
+#define PID_DEPTH_KD             100.0f
+#define PID_DEPTH_LIMIT_OUT      400.0f
+/* 旧工程 max_iout = 100，Ki = 0 时积分恒为 0，这里给一个安全上限即可 */
+#define PID_DEPTH_LIMIT_INTEGRAL 5000.0f
+
+/* ---- 俯仰环 ---- */
+#define PID_PITCH_KP             45.0f
+#define PID_PITCH_KI             0.02f
+#define PID_PITCH_KD             3000.0f
+#define PID_PITCH_LIMIT_OUT      500.0f
+/* 旧工程 max_iout=100, Ki=0.02 -> 100/0.02 = 5000 */
+#define PID_PITCH_LIMIT_INTEGRAL 5000.0f
+
+/* ---- 横滚环 ---- */
+#define PID_ROLL_KP              40.0f
+#define PID_ROLL_KI              0.02f
+#define PID_ROLL_KD              3000.0f
+#define PID_ROLL_LIMIT_OUT       500.0f
+#define PID_ROLL_LIMIT_INTEGRAL  5000.0f
+
+/* ---- 航向环 ---- */
+#define PID_YAW_KP               12.0f
+#define PID_YAW_KI               0.02f
+#define PID_YAW_KD               1000.0f
+#define PID_YAW_LIMIT_OUT        500.0f
+#define PID_YAW_LIMIT_INTEGRAL   5000.0f
+
+/**
+ * PID 微分项一阶低通系数（0 = 关闭滤波，与旧工程行为完全一致）。
+ * 旧工程没有微分滤波，而它的 Kd 高达 3000，在陀螺仪有噪声时微分项会放大抖动。
+ * 本工程陀螺仪已经过 20 Hz 低通（IMU_GYRO_LPF_ALPHA），必要时可开启这层滤波。
+ * 取 0.7 对应 fc ≈ 48 Hz（5 ms 周期）。0 < Alpha < 1 时生效。
+ */
+#define PID_D_LPF_ALPHA          0.0f
+
+/** PID 死区（误差绝对值小于此值时停止计算）。0 = 关闭，与旧工程一致。 */
+#define PID_DEADBAND             0.0f
+
+/** 姿态反馈低通系数（新 LPF 语义：Alpha = 上一拍输出权重，越大越平滑）。 */
+#define POSE_FDB_LPF_ALPHA       0.2f
+
+/** 深度反馈低通系数。 */
+#define DEPTH_FDB_LPF_ALPHA      0.5f
 
 /* ---------------- 状态灯：闪烁节奏（单位 ms） ---------------- */
 /* 闪烁是"短脉冲 + 长间隔"而不是方波：频率低、占空比小，看起来像心跳而不是频闪。
@@ -160,10 +266,5 @@
    这是"零偏跟踪"之外的第二道保险：即使零偏估计还有残差，静止时也不会继续累积。
    设 0 可关闭（只靠零偏跟踪）。 */
 #define ATT_YAW_FREEZE_WHEN_STILL 1
-
-/* ---------------- 功能开关 ---------------- */
-#define APP_USE_USB_CDC          1
-#define APP_USE_CAN              0
-#define APP_USE_RADAR            0
 
 #endif /* APP_CONFIG_H */

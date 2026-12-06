@@ -19,10 +19,12 @@ void AnoWrite_Task(void *argument)
     (void)argument;
     uint32_t tick = osKernelGetTickCount();
 
+    /* 本次移植范围只含"遥控接收 + 基础遥测"，参数在线修改/掉电保存未移植
+       （旧工程 Ano_Parameter.c 依赖 Flash 存储驱动与整套 PID 参数表）。
+       任务由 CubeMX 创建，保留空转即可；参数写请求帧目前被 AnoDT_Parse 忽略，
+       不会误写任何东西。 */
     for (;;)
     {
-
-        /* TODO: 等待参数写请求；扇区擦除耗时长，必须在此低优先级任务里做 */
         tick += PERIOD_ANO_MS;
         osDelayUntil(tick);
     }

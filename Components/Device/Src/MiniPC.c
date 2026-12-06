@@ -1,15 +1,13 @@
 /**
   ******************************************************************************
   * @file    MiniPC.c
-  * @brief   水下鲁班猫（MiniPC / 上位机）通信协议实现（协议说明见 MiniPC.h）
+  * @brief   上位机（MiniPC / 鲁班猫）通信协议实现（协议说明见 MiniPC.h）
   * @details 文件结构（从上到下，改哪块就看哪块）：
   *            [1] 帧内偏移        —— 协议里每个字节的位置
   *            [2] 内部状态
- *            [3] 纯函数          —— 校验 / 合成 / 解包 / 数据处理 / 遥测编码，不碰硬件，可在 PC 上单测
- *            [4] 接收接口        —— UART_Init / Data_Check / GetCtrl
- *            [5] 发送接口        —— BindTransport / SendAck / BuildAck / MotionBits / 编解码
- *            [6] 统计
-  *            [7] 可选流式解析    —— MINIPC_USE_STREAM_PARSER = 1 时才编译
+  *            [3] 纯函数          —— 校验 / 解包 / 数据处理 / 遥测编码，不碰硬件
+  *            [4] 接收接口        —— UART_Init / Data_Check / GetCtrl
+  *            [5] 发送接口        —— BindTransport / SendAck / MotionBits / 编码
   ******************************************************************************
   */
 
@@ -21,7 +19,7 @@
 
 /* [1] 帧内偏移 -------------------------------------------------------------- */
 
-#define MINIPC_PORT            BSP_UART_6   /* 鲁班猫接在 USART6 PC6/PC7 */
+#define MINIPC_PORT            BSP_UART_6   /* 上位机接在 USART6 PC6/PC7 */
 
 #define OFF_HEAD0        0U   /* 0x7F */
 #define OFF_HEAD1        1U   /* 0xF7 */
@@ -33,44 +31,44 @@
 
 #define AXIS_COUNT       4U   /* forward / strafe / yawrate / vertical */
 
+/** @brief 物理发送函数类型：返回 1 = 已交给硬件，0 = 忙/失败。 */
+typedef uint8_t (*MiniPC_SendFn)(const uint8_t *buf, uint16_t len);
+
 /* [2] 内部状态 -------------------------------------------------------------- */
 
 uint8_t MiniPC_Rx_Buf[MINIPC_RX_BUF_NUM];   /**< DMA 直接写入，判断/解包都从这里拿 */
 
-static MiniPC_Ctrl_t   s_ctrl;        /**< 最近一帧（已滤波/死区） */
-static MiniPC_Stats_t   s_stats;       /**< 收发统计 */
+/** 最近一帧（已滤波/死区）。业务代码统一经 MiniPC_GetCtrl() 只读访问。 */
+static MiniPC_Ctrl_t    s_ctrl;
 static int32_t          s_lpf[AXIS_COUNT]; /**< 低通状态，Q8 定点 */
-static uint16_t         s_lost_checks; /**< 连续多少次 Data_Check 没拿到合法帧 */
-static MiniPC_SendFn    s_send;        /**< 物理发送通道，UART_Init 里绑定 */
-
-static uint8_t MiniPC_UartSend(const uint8_t *buf, uint16_t len);  /* 实现在 [5] */
-
-#if (MINIPC_USE_STREAM_PARSER != 0)
-typedef enum { ST_HEAD0 = 0, ST_HEAD1, ST_ADDR, ST_FUNC, ST_LEN, ST_DATA, ST_CKSUM } ParserState_e;
-static ParserState_e s_state;
-static uint8_t s_payload[MINIPC_CTRL_PAYLOAD];
-static uint8_t s_len;
-static uint8_t s_idx;
-#endif
-
-/* [3] 纯函数：校验 / 合成 / 解包 / 数据处理 --------------------------------- */
+static uint16_t         s_lost_checks;     /**< 连续多少次 Data_Check 没拿到合法帧 */
+static MiniPC_SendFn    s_send;            /**< 物理发送通道，UART_Init 里绑定 */
 
 /**
- * @brief  累加校验（低 8 位）。
- * @note   MINIPC_CKSUM_INCLUDE_HEADER = 0：只加数据区（协议示例 0x42 的算法，默认）；
- *         = 1：帧头~长度一起加（协议正文的说法）。
+ * 接收累积区：跨 Data_Check 调用存活，把每次 IDLE 拿到的字节追加进来再扫描。
+ * DMA 每次 IDLE 都从 MiniPC_Rx_Buf[0] 重启，没有这块累积区就无法拼接被切开的帧。
  */
-static uint8_t MiniPC_CalcChecksum(uint8_t func, uint8_t len, const uint8_t *payload)
+static uint8_t          s_acc[MINIPC_RX_ACC_NUM];
+static uint16_t         s_acc_len;         /**< 累积区里当前有效字节数 */
+static MiniPC_AltFrameHook s_alt_hook;     /**< 旁路协议钩子（ANO 等），NULL 表示未注册 */
+
+static uint8_t  MiniPC_UartSend(const uint8_t *buf, uint16_t len);
+static bool     MiniPC_BindTransport(MiniPC_SendFn send_fn);
+static uint16_t MiniPC_BuildAck(const MiniPC_Telemetry_t *tel, uint8_t *buf, uint16_t cap);
+
+/* [3] 纯函数：校验 / 解包 / 数据处理 ----------------------------------------- */
+
+/**
+ * @brief  累加校验（低 8 位），只加数据区。
+ * @note   协议正文写"所有字节相加"，但文档里唯一能验证的示例
+ *         （7F F7 01 C1 0B 01..0B XX，XX = 0x42 = 1+2+…+11）证明只累加数据区，
+ *         实测上位机发的 0xC1 也是这个算法。
+ */
+static uint8_t MiniPC_CalcChecksum(const uint8_t *payload, uint8_t len)
 {
     uint32_t sum = 0U;
     uint8_t i;
 
-#if (MINIPC_CKSUM_INCLUDE_HEADER != 0)
-    sum += MINIPC_HEAD0 + MINIPC_HEAD1 + MINIPC_ADDR + func + len;
-#else
-    (void)func;
-    (void)len;
-#endif
     for (i = 0U; i < len; i++)
     {
         sum += payload[i];
@@ -79,17 +77,65 @@ static uint8_t MiniPC_CalcChecksum(uint8_t func, uint8_t len, const uint8_t *pay
 }
 
 /**
-  * @brief  判断一整帧是否合法：长度 17 + 帧头 + 地址 + 功能码 + 数据长度 + 校验和。
-  * @note   协议没有固定帧尾，最后一字节是累加校验，所以"判帧尾"就是"比对校验和"。
-  */
-static bool MiniPC_FrameIsValid(const uint8_t *buf, uint16_t len)
+ * @brief  全帧累加校验（低 8 位）：帧头 ~ 数据区末尾全部相加，不含校验字节本身。
+ * @note   实测上位机的 **0xC4** 用这种算法，而 0xC1 用"只累加数据区"。
+ *         两种算法同时支持，才不会把 0xC4 误判成噪声。
+ */
+static uint8_t MiniPC_CalcChecksumFull(const uint8_t *frame, uint8_t plen)
 {
-    if (len != MINIPC_CTRL_FRAME) { return false; }
+    uint32_t sum = 0U;
+    uint16_t k;
+
+    for (k = 0U; k < (uint16_t)(OFF_PAYLOAD + plen); k++)
+    {
+        sum += frame[k];
+    }
+    return (uint8_t)(sum & 0xFFU);
+}
+
+/**
+ * @brief  通用帧识别：不限定功能码，只要帧头 + 长度合理 + 校验（两种算法任一）通过就算合法。
+ * @param  buf   帧起点
+ * @param  avail 从 buf 起可读的字节数
+ * @param  total 出参：整帧字节数（仅返回 true 时有效）
+ * @retval true = 这里是一帧合法的非 0xC1 帧
+ */
+static bool MiniPC_FrameIsGeneric(const uint8_t *buf, uint16_t avail, uint16_t *total)
+{
+    uint8_t  plen;
+    uint16_t len;
+    uint8_t  ck;
+
+    if ((buf[OFF_HEAD0] != MINIPC_HEAD0) || (buf[OFF_HEAD1] != MINIPC_HEAD1)) { return false; }
+
+    plen = buf[OFF_LEN];
+    if ((plen < 1U) || (plen > MINIPC_GENERIC_MAX_PAYLOAD)) { return false; }
+
+    len = (uint16_t)(5U + plen + 1U);
+    if (avail < len) { return false; }
+
+    ck = buf[OFF_PAYLOAD + plen];
+    if ((ck == MiniPC_CalcChecksum(&buf[OFF_PAYLOAD], plen)) ||
+        (ck == MiniPC_CalcChecksumFull(buf, plen)))
+    {
+        *total = len;
+        return true;
+    }
+    return false;
+}
+
+/**
+  * @brief  从 buf 起点开始，判断这里是不是一帧合法的下行控制帧。
+  * @note   协议没有固定帧尾，最后一字节是累加校验，所以"判帧尾"就是"比对校验和"。
+  *         调用方保证 buf 里至少有 MINIPC_CTRL_FRAME 字节可读。
+  */
+static bool MiniPC_FrameIsValidAt(const uint8_t *buf)
+{
     if ((buf[OFF_HEAD0] != MINIPC_HEAD0) || (buf[OFF_HEAD1] != MINIPC_HEAD1)) { return false; }
     if ((buf[OFF_ADDR] != MINIPC_ADDR) || (buf[OFF_FUNC] != MINIPC_FUNC_CTRL)) { return false; }
     if (buf[OFF_LEN] != MINIPC_CTRL_PAYLOAD) { return false; }
 
-    return (buf[OFF_CKSUM] == MiniPC_CalcChecksum(MINIPC_FUNC_CTRL, MINIPC_CTRL_PAYLOAD, &buf[OFF_PAYLOAD]));
+    return (buf[OFF_CKSUM] == MiniPC_CalcChecksum(&buf[OFF_PAYLOAD], MINIPC_CTRL_PAYLOAD));
 }
 
 /**
@@ -111,16 +157,11 @@ static int16_t MiniPC_MixSigned(uint8_t pos, uint8_t neg)
   * @param  state 滤波器状态（Q8），由调用方保存、初值 0
   * @param  x     本帧输入
   * @retval 滤波后的输出
-  * @note   MINIPC_LPF_ALPHA_Q8 = 256 时直通不滤波。
   */
 static int16_t MiniPC_Lpf(int32_t *state, int16_t x)
 {
-#if (MINIPC_LPF_ALPHA_Q8 >= 256U)
-    return x;
-#else
     *state += ((((int32_t)x << 8) - *state) * (int32_t)MINIPC_LPF_ALPHA_Q8) >> 8;
     return (int16_t)((*state + 128) >> 8);
-#endif
 }
 
 /** 死区：绝对值小于 MINIPC_DEADBAND 的量当作 0，消手抖。 */
@@ -130,43 +171,138 @@ static int16_t MiniPC_Deadzone(int16_t v)
     return v;
 }
 
-/** 对一个轴做"滤波 -> 死区"（映射在 MixSigned 里已经完成）。 */
-static void MiniPC_ProcessAxis(int16_t *axis, int32_t *lpf_state)
-{
-    *axis = MiniPC_Deadzone(MiniPC_Lpf(lpf_state, *axis));
-}
-
 /**
-  * @brief  11 字节原始载荷 -> 结构化字段（先 memcpy 原始字节，再合成有符号量，再数据处理）。
+  * @brief  11 字节原始载荷 -> 结构化字段（成对字节合成有符号量，再做滤波与死区）。
   */
 static void MiniPC_Decode(const uint8_t *p, MiniPC_Ctrl_t *out)
 {
-    memcpy(out->raw, p, MINIPC_CTRL_PAYLOAD);
-
     /* 映射：成对字节 -> ±1000 */
-    out->forward = MiniPC_MixSigned(p[0], p[1]);   /* B1 前进 / B2 后退        */
-    out->strafe  = MiniPC_MixSigned(p[3], p[2]);   /* B3 左平移 / B4 右平移，正方向为右 */
-    out->yawrate = MiniPC_MixSigned(p[5], p[4]);   /* B5 左转 / B6 右转，正方向为右转   */
-    out->vertical = MiniPC_MixSigned(p[6], p[7]);  /* B7 上升 / B8 下降，正方向为上升   */
+    out->forward  = MiniPC_MixSigned(p[0], p[1]);   /* B1 前进 / B2 后退                 */
+    out->strafe   = MiniPC_MixSigned(p[3], p[2]);   /* B3 左平移 / B4 右平移，正方向为右 */
+    out->yawrate  = MiniPC_MixSigned(p[5], p[4]);   /* B5 左转 / B6 右转，正方向为右转   */
+    out->vertical = MiniPC_MixSigned(p[6], p[7]);   /* B7 上升 / B8 下降，正方向为上升   */
 
     /* 数据处理：先滤波，后死区 */
-    MiniPC_ProcessAxis(&out->forward,  &s_lpf[0]);
-    MiniPC_ProcessAxis(&out->strafe,   &s_lpf[1]);
-    MiniPC_ProcessAxis(&out->yawrate,  &s_lpf[2]);
-    MiniPC_ProcessAxis(&out->vertical, &s_lpf[3]);
+    out->forward  = MiniPC_Deadzone(MiniPC_Lpf(&s_lpf[0], out->forward));
+    out->strafe   = MiniPC_Deadzone(MiniPC_Lpf(&s_lpf[1], out->strafe));
+    out->yawrate  = MiniPC_Deadzone(MiniPC_Lpf(&s_lpf[2], out->yawrate));
+    out->vertical = MiniPC_Deadzone(MiniPC_Lpf(&s_lpf[3], out->vertical));
 
     /* 开关量不滤波，原样取位 */
     out->depth_hold = ((p[8] & MINIPC_STAT_DEPTH_HOLD) != 0U) ? 1U : 0U;
     out->stabilize  = ((p[8] & MINIPC_STAT_STABILIZE)  != 0U) ? 1U : 0U;
-    out->light       = p[9];
-    out->reserved    = p[10];
+    out->light      = p[9];
+}
+
+/**
+  * @brief  把新到的字节追加进累积区，然后从中扫描出所有完整的合法帧。
+  * @param  src       本次 IDLE 收到的字节
+  * @param  len       字节数
+  * @param  any_frame 出参：true = 本次至少识别出任意功能码的合法帧
+  * @retval true = 本次至少解析出一帧 0xC1 控制帧
+  * @note   扫描策略（协议无帧尾，靠帧头 + 长度 + 校验定位）：
+  *            - 帧头 0x7F 0xF7 对不上 → 跳 1 字节继续找（噪声 / 上一次残留的半帧）
+  *            - 帧头对得上但后续字段或校验不过 → 跳 1 字节继续找，
+  *              不能直接跳 17：真正的帧头可能就在这个假帧头后面 1~2 字节
+  *            - 全部通过 → 解码，消耗 17 字节
+  *          扫完后把不足一帧的尾巴挪到累积区开头，留给下一次拼接（处理断帧）。
+  */
+static bool MiniPC_ScanAccumulated(const uint8_t *src, uint16_t len, bool *any_frame)
+{
+    uint16_t i = 0U;
+    bool     got = false;
+
+    *any_frame = false;
+
+    /* ---- 1. 追加：累积区放不下时丢弃最旧的数据，保证最新字节一定能进 ---- */
+    if (len > (uint16_t)(MINIPC_RX_ACC_NUM - s_acc_len))
+    {
+        uint16_t room = (uint16_t)(MINIPC_RX_ACC_NUM - s_acc_len);
+        uint16_t drop = (uint16_t)(len - room);
+
+        /* 丢掉的必然是"还没凑成帧的旧尾巴"，属于链路异常 */
+        if (drop >= s_acc_len)
+        {
+            s_acc_len = 0U;
+        }
+        else
+        {
+            memmove(&s_acc[0], &s_acc[drop], (size_t)(s_acc_len - drop));
+            s_acc_len = (uint16_t)(s_acc_len - drop);
+        }
+    }
+    if (len > 0U)
+    {
+        memcpy(&s_acc[s_acc_len], src, (size_t)len);
+        s_acc_len = (uint16_t)(s_acc_len + len);
+    }
+
+    /* ---- 2. 扫描：只要剩余字节还够一帧，就尝试在 i 处成帧 ----
+       有旁路钩子时把门槛降到 8（ANO 命令帧最短 11 字节），
+       但要保证 0xC1 严格校验只在字节够 17 时执行。 */
+    while ((uint16_t)(s_acc_len - i) >= ((s_alt_hook != NULL) ? 8U : MINIPC_CTRL_FRAME))
+    {
+        uint16_t avail = (uint16_t)(s_acc_len - i);
+        uint16_t total = 0U;
+        bool     hdr   = ((s_acc[i] == MINIPC_HEAD0) && (s_acc[i + OFF_HEAD1] == MINIPC_HEAD1));
+
+        /* ---- A. 0xC1 主控制帧：严格校验（需 17 字节）---- */
+        if ((avail >= MINIPC_CTRL_FRAME) && MiniPC_FrameIsValidAt(&s_acc[i]))
+        {
+            MiniPC_Decode(&s_acc[i + OFF_PAYLOAD], &s_ctrl);
+
+            i = (uint16_t)(i + MINIPC_CTRL_FRAME);
+            got        = true;
+            *any_frame = true;
+            continue;
+        }
+
+        /* ---- B. 其他功能码：通用识别（两种校验算法都认），合法就整帧跳过 ----
+           不逐字节走，否则 0xC4 的 21 字节会被反复当成假帧头去试，
+           还可能把帧内巧合出现的 0x7F 0xF7 当成新帧头。 */
+        if (hdr && MiniPC_FrameIsGeneric(&s_acc[i], avail, &total))
+        {
+            i = (uint16_t)(i + total);
+            /* 0xC4 等其他功能码同样证明"链路是活的"，必须计入链路跟踪 */
+            *any_frame = true;
+            continue;
+        }
+
+        /* ---- B2. 旁路协议（ANO 0xAA 帧）：交给注册钩子解析并整帧跳过 ----
+           ANO 帧不计入 MiniPC 的链路跟踪（两条链路独立判活）。 */
+        if (s_alt_hook != NULL)
+        {
+            uint16_t used = s_alt_hook(&s_acc[i], avail);
+            if (used > 0U)
+            {
+                i = (uint16_t)(i + used);
+                continue;
+            }
+        }
+
+        /* ---- C. 都不是：噪声或假帧头，只跳 1 字节 ----
+           不能直接跳一整帧：真正的帧头可能就在这个假帧头后面 1~2 字节。 */
+        i++;
+    }
+
+    /* ---- 3. 把没用掉的尾巴挪到开头，等下一次拼接 ---- */
+    if (i > 0U)
+    {
+        s_acc_len = (uint16_t)(s_acc_len - i);
+        if (s_acc_len > 0U)
+        {
+            memmove(&s_acc[0], &s_acc[i], (size_t)s_acc_len);
+        }
+    }
+
+    return got;
 }
 
 /**
   * @brief  链路状态跟踪：拿到合法帧就清计数，否则累加；超过阈值判失联。
   * @note   设备层拿不到系统 tick，所以用"被调用了多少次"计时，调用方必须周期调用。
   */
-static void MiniPC_TrackLink(bool frame_ok, MiniPC_Ctrl_t *out)
+static void MiniPC_TrackLink(bool frame_ok)
 {
     if (frame_ok)
     {
@@ -176,15 +312,16 @@ static void MiniPC_TrackLink(bool frame_ok, MiniPC_Ctrl_t *out)
     {
         s_lost_checks++;
     }
-    out->linked = (s_lost_checks < MINIPC_LINK_LOST_CHECKS) ? 1U : 0U;
+    s_ctrl.linked = (s_lost_checks < MINIPC_LINK_LOST_CHECKS) ? 1U : 0U;
 }
 
-/** 复位滤波/链路/统计状态（上电或重连时）。 */
+/** 复位滤波/链路状态（上电或重连时）。 */
 static void MiniPC_ResetState(void)
 {
-    memset(&s_ctrl,  0, sizeof(s_ctrl));
-    memset(&s_stats, 0, sizeof(s_stats));
-    memset(s_lpf,    0, sizeof(s_lpf));
+    memset(&s_ctrl, 0, sizeof(s_ctrl));
+    memset(s_lpf, 0, sizeof(s_lpf));
+    memset(s_acc, 0, sizeof(s_acc));
+    s_acc_len     = 0U;
     s_lost_checks = MINIPC_LINK_LOST_CHECKS;   /* 开机先当失联，收到第一帧才算连上 */
 }
 
@@ -197,35 +334,36 @@ void MiniPC_UART_Init(void)
     BSP_UART_RegisterRx(MINIPC_PORT, MiniPC_Rx_Buf, MINIPC_RX_BUF_NUM);
 }
 
+void MiniPC_SetAltHook(MiniPC_AltFrameHook hook)
+{
+    s_alt_hook = hook;
+}
+
 bool MiniPC_Data_Check(void)
 {
     uint16_t len = 0U;
-    bool frame_ok = false;
+    bool     frame_ok  = false;
+    bool     any_frame = false;
 
+    /* TakeFrame 只给"有没有新字节 + 长度"，数据在 MiniPC_Rx_Buf 里。
+       这里不要求长度恰好 17：粘包、断帧、噪声前缀都交给扫描函数处理。 */
     if (BSP_UART_TakeFrame(MINIPC_PORT, &len))
     {
-        if (MiniPC_FrameIsValid(MiniPC_Rx_Buf, len))
-        {
-            MiniPC_Decode(&MiniPC_Rx_Buf[OFF_PAYLOAD], &s_ctrl);
-            s_stats.frames_ok++;
-            frame_ok = true;
-        }
-        else if (len != MINIPC_CTRL_FRAME) { s_stats.err_len++;   }
-        else                               { s_stats.err_cksum++; }
+        frame_ok = MiniPC_ScanAccumulated(MiniPC_Rx_Buf, len, &any_frame);
     }
 
-    MiniPC_TrackLink(frame_ok, &s_ctrl);   /* 没帧也要调，否则永远判不了失联 */
+    /* 链路跟踪用 any_frame（任意合法帧），不是 frame_ok（仅 0xC1）。
+       上位机 0xC1 频率低时，只看 0xC1 会误判失联。
+       没帧也要调，否则永远判不了失联。 */
+    MiniPC_TrackLink(any_frame);
     return frame_ok;
 }
 
-const MiniPC_Ctrl_t *MiniPC_GetCtrl(void)
-{
-    return &s_ctrl;
-}
+const MiniPC_Ctrl_t *MiniPC_GetCtrl(void) { return &s_ctrl; }
 
 /* [5] 发送接口 -------------------------------------------------------------- */
 
-bool MiniPC_BindTransport(MiniPC_SendFn send_fn)
+static bool MiniPC_BindTransport(MiniPC_SendFn send_fn)
 {
     if (send_fn == NULL) { return false; }
     s_send = send_fn;
@@ -272,19 +410,9 @@ static uint16_t MiniPC_ScaleToU16(float value, float offset, float scale)
     return (uint16_t)(scaled + 0.5f);
 }
 
-/** 通用反缩放：value = raw / scale - offset。 */
-static float MiniPC_UnscaleFromU16(uint16_t raw, float offset, float scale)
-{
-    return (((float)raw / scale) - offset);
-}
-
-uint16_t MiniPC_EncodeAngle(float deg)     { return MiniPC_ScaleToU16(deg,     MINIPC_ANGLE_OFFSET_DEG, MINIPC_ANGLE_SCALE); }
-uint16_t MiniPC_EncodeDepth(float depth_m) { return MiniPC_ScaleToU16(depth_m, MINIPC_DEPTH_OFFSET_M,  MINIPC_DEPTH_SCALE); }
-uint16_t MiniPC_EncodeTemp(float temp_c)   { return MiniPC_ScaleToU16(temp_c,  MINIPC_TEMP_OFFSET_C,   MINIPC_TEMP_SCALE);  }
-
-float MiniPC_DecodeAngle(uint16_t raw) { return MiniPC_UnscaleFromU16(raw, MINIPC_ANGLE_OFFSET_DEG, MINIPC_ANGLE_SCALE); }
-float MiniPC_DecodeDepth(uint16_t raw) { return MiniPC_UnscaleFromU16(raw, MINIPC_DEPTH_OFFSET_M,  MINIPC_DEPTH_SCALE); }
-float MiniPC_DecodeTemp(uint16_t raw)  { return MiniPC_UnscaleFromU16(raw, MINIPC_TEMP_OFFSET_C,   MINIPC_TEMP_SCALE);  }
+static uint16_t MiniPC_EncodeAngle(float deg)     { return MiniPC_ScaleToU16(deg,     MINIPC_ANGLE_OFFSET_DEG, MINIPC_ANGLE_SCALE); }
+static uint16_t MiniPC_EncodeDepth(float depth_m) { return MiniPC_ScaleToU16(depth_m, MINIPC_DEPTH_OFFSET_M,  MINIPC_DEPTH_SCALE); }
+static uint16_t MiniPC_EncodeTemp(float temp_c)   { return MiniPC_ScaleToU16(temp_c,  MINIPC_TEMP_OFFSET_C,   MINIPC_TEMP_SCALE);  }
 
 /** 按 MINIPC_ATTITUDE_SELECT 决定姿态角槽位发哪个角（默认 Yaw）。 */
 static float MiniPC_PickAttitude(const MiniPC_Telemetry_t *tel)
@@ -298,7 +426,8 @@ static float MiniPC_PickAttitude(const MiniPC_Telemetry_t *tel)
 #endif
 }
 
-uint16_t MiniPC_BuildAck(const MiniPC_Telemetry_t *tel, uint8_t *buf, uint16_t cap)
+/** 组一帧 0xD1（13 字节）到 buf，返回写入字节数；参数不合法返回 0。 */
+static uint16_t MiniPC_BuildAck(const MiniPC_Telemetry_t *tel, uint8_t *buf, uint16_t cap)
 {
     uint16_t attitude;
     uint16_t depth;
@@ -322,14 +451,20 @@ uint16_t MiniPC_BuildAck(const MiniPC_Telemetry_t *tel, uint8_t *buf, uint16_t c
     buf[9]  = (uint8_t)( depth             & 0xFFU);
     buf[10] = (uint8_t)((temp     >> 8) & 0xFFU);          /* B6~B7  Data3 温度，大端      */
     buf[11] = (uint8_t)( temp              & 0xFFU);
-    buf[12] = MiniPC_CalcChecksum(MINIPC_FUNC_ACK, MINIPC_ACK_PAYLOAD, &buf[5]);
+    buf[12] = MiniPC_CalcChecksum(&buf[5], MINIPC_ACK_PAYLOAD);
 
     return MINIPC_ACK_FRAME;
 }
 
+bool MiniPC_SendRaw(const uint8_t *buf, uint16_t len)
+{
+    if ((buf == NULL) || (len == 0U) || (s_send == NULL)) { return false; }
+    return (s_send(buf, len) == 1U);
+}
+
 bool MiniPC_SendAck(const MiniPC_Telemetry_t *tel)
 {
-    uint8_t frame[MINIPC_ACK_FRAME];
+    uint8_t  frame[MINIPC_ACK_FRAME];
     uint16_t n;
 
     if ((tel == NULL) || (s_send == NULL)) { return false; }   /* 参数错 / 通道未绑定 */
@@ -337,83 +472,5 @@ bool MiniPC_SendAck(const MiniPC_Telemetry_t *tel)
     n = MiniPC_BuildAck(tel, frame, (uint16_t)sizeof(frame));
     if (n == 0U) { return false; }
 
-    if (s_send(frame, n) != 1U)
-    {
-        s_stats.tx_busy++;
-        return false;
-    }
-    s_stats.tx_ok++;
-    return true;
+    return (s_send(frame, n) == 1U);   /* 上一帧还没发完时返回 false */
 }
-
-/* [6] 统计 ------------------------------------------------------------------ */
-
-const MiniPC_Stats_t *MiniPC_GetStats(void)  { return &s_stats; }
-void MiniPC_ResetStats(void)                { memset(&s_stats, 0, sizeof(s_stats)); }
-
-/* [7] 可选：流式逐字节解析（CDC / USB 等无 IDLE 中断的通道用） ---------------- */
-
-#if (MINIPC_USE_STREAM_PARSER != 0)
-
-void MiniPC_ResetParser(void)
-{
-    s_state = ST_HEAD0;
-    s_idx = 0U;
-    s_len = 0U;
-}
-
-MiniPC_RxResult_e MiniPC_FeedByte(uint8_t byte, MiniPC_Ctrl_t *out)
-{
-    switch (s_state)
-    {
-    case ST_HEAD0:
-        if (byte == MINIPC_HEAD0) { s_state = ST_HEAD1; }
-        return MINIPC_RX_WAIT;
-
-    case ST_HEAD1:
-        if (byte == MINIPC_HEAD1) { s_state = ST_ADDR; }
-        else if (byte != MINIPC_HEAD0) { MiniPC_ResetParser(); }  /* 连续多个 0x7F：停在 HEAD1 等真正的 0xF7 */
-        return MINIPC_RX_WAIT;
-
-    case ST_ADDR:
-        if (byte != MINIPC_ADDR) { MiniPC_ResetParser(); return MINIPC_RX_ERR_ADDR; }
-        s_state = ST_FUNC;
-        return MINIPC_RX_WAIT;
-
-    case ST_FUNC:
-        if (byte != MINIPC_FUNC_CTRL) { MiniPC_ResetParser(); return MINIPC_RX_ERR_FUNC; }
-        s_state = ST_LEN;
-        return MINIPC_RX_WAIT;
-
-    case ST_LEN:
-        if (byte != MINIPC_CTRL_PAYLOAD) { MiniPC_ResetParser(); return MINIPC_RX_ERR_LEN; }
-        s_len = byte;
-        s_idx = 0U;
-        s_state = ST_DATA;
-        return MINIPC_RX_WAIT;
-
-    case ST_DATA:
-        s_payload[s_idx++] = byte;
-        if (s_idx >= s_len) { s_state = ST_CKSUM; }
-        return MINIPC_RX_WAIT;
-
-    case ST_CKSUM:
-    {
-        uint8_t expect = MiniPC_CalcChecksum(MINIPC_FUNC_CTRL, s_len, s_payload);
-        bool ok = (byte == expect);
-
-        MiniPC_ResetParser();
-        if (!ok) { return MINIPC_RX_ERR_CKSUM; }
-
-        if (out != NULL) { MiniPC_Decode(s_payload, out); }
-        s_stats.frames_ok++;
-        return MINIPC_RX_FRAME;
-    }
-
-    default:
-        MiniPC_ResetParser();
-        return MINIPC_RX_WAIT;
-    }
-}
-
-#endif /* MINIPC_USE_STREAM_PARSER */
