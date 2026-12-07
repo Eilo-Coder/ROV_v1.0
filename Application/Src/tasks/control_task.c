@@ -133,6 +133,32 @@ static void Control_FromSbus(const SbusMsg_t *sbus, RovControl_t *ctrl)
 
     ctrl->AnglePitch = 0.0f;
     ctrl->AngleRoll  = 0.0f;
+
+    /* ---- 舵机（照旧工程 SBUS 分支）----
+       CH6 拨杆边缘触发抓爪开合：推到一边翻转状态，输出 -300 / +100。
+       ⚠️ 旧工程这里 `Servo1 = 0` 少写花括号导致永远不可达，本实现修正：
+          CH8 在 ±900 内才作为 Servo1 输出，超出则回 0。
+       通道值先减 1024 转成"相对中值"，对齐旧工程的 0 中心量纲。 */
+    {
+        static uint8_t claw_closed = 0U;
+        static uint8_t last_dir    = 0U;   /* 0=中位 1=上拨 2=下拨 */
+        int32_t ch6 = (int32_t)sbus->CH6 - 1024;
+        int32_t ch8 = (int32_t)sbus->CH8 - 1024;
+        uint8_t dir = 0U;
+
+        if ((ch6 > 400) && (ch6 < 900))       { dir = 1U; }
+        else if ((ch6 < -400) && (ch6 > -900)) { dir = 2U; }
+
+        if ((dir != 0U) && (dir != last_dir))
+        {
+            claw_closed = (uint8_t)(claw_closed == 0U ? 1U : 0U);
+        }
+        last_dir = dir;
+
+        ctrl->Servo0 = (claw_closed != 0U) ? -300 : 100;
+        ctrl->Servo1 = (((ch8 < 900) && (ch8 > -900)) ? Control_Clamp(ch8) : 0);
+        /* Servo2~5：SBUS 没有对应通道，保持中位 0 */
+    }
 }
 
 /**
@@ -174,6 +200,14 @@ static void Control_FromAno(const AnoRemoteMsg_t *ano, RovControl_t *ctrl)
 
     ctrl->Led0 = (uint8_t)((ano->Led0 > 100) ? 100 : ((ano->Led0 < 0) ? 0 : ano->Led0));
     ctrl->Led1 = (uint8_t)((ano->Led1 > 100) ? 100 : ((ano->Led1 < 0) ? 0 : ano->Led1));
+
+    /* 舵机：ANO 遥控帧直接带 6 路舵机通道，原样透传（旧工程同样直传） */
+    ctrl->Servo0 = Control_Clamp(ano->Servo0);
+    ctrl->Servo1 = Control_Clamp(ano->Servo1);
+    ctrl->Servo2 = Control_Clamp(ano->Servo2);
+    ctrl->Servo3 = Control_Clamp(ano->Servo3);
+    ctrl->Servo4 = Control_Clamp(ano->Servo4);
+    ctrl->Servo5 = Control_Clamp(ano->Servo5);
 }
 
 /**

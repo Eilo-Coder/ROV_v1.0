@@ -22,6 +22,7 @@ typedef enum
     PitchRollControl = 8,
     RadarIns         = 16,
     SbusEn           = 32,
+    FuzzyDepth       = 64,   /**< Bit6：1=深度环用模糊 PID，0=用普通 PID（对照基准） */
 } ModeType_e;
 
 /** 告警位（RovStatus_t.Warning）。 */

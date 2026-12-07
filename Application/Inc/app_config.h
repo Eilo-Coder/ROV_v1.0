@@ -87,13 +87,36 @@
  * 整定顺序建议：先 Kp（从小到大到刚好不振荡）→ 再 Kd（压振荡）→ 最后 Ki（消静差）。
  */
 
-/* ---- 深度环 ---- */
+/* ---- 深度环（普通 PID，作为模糊 PID 的对照基准） ---- */
 #define PID_DEPTH_KP             20.0f
 #define PID_DEPTH_KI             0.0f
 #define PID_DEPTH_KD             100.0f
 #define PID_DEPTH_LIMIT_OUT      400.0f
 /* 旧工程 max_iout = 100，Ki = 0 时积分恒为 0，这里给一个安全上限即可 */
 #define PID_DEPTH_LIMIT_INTEGRAL 5000.0f
+
+/* ---- 深度环（模糊 PID，由 Mode 位 FuzzyDepth 使能） ----
+ * 基础增益沿用普通 PID；ScaleKx 是模糊推理对对应增益的最大修正量。
+ * 量化区间按本工程定深范围 0.5~8.0 m 标定：
+ *   ERange  = 2.0 m   —— 偏差超过 2 m 即满量程，覆盖起步最大 7.5 m 的收敛段
+ *   EcRange = 0.5 m/s —— 误差变化率超过 0.5 m/s 即满量程
+ * 上板后若发现下潜过猛或过于迟钝，优先调 ScaleKp / ScaleKd，再调 ERange。
+ */
+#define FZ_DEPTH_BASE_KP         20.0f
+#define FZ_DEPTH_BASE_KI         0.0f
+#define FZ_DEPTH_BASE_KD         100.0f
+#define FZ_DEPTH_SCALE_KP        8.0f     /* Kp 修正量 ±8  → 生效范围 12~28 */
+#define FZ_DEPTH_SCALE_KI        0.5f     /* Ki 修正量 ±0.5 */
+#define FZ_DEPTH_SCALE_KD        40.0f    /* Kd 修正量 ±40 → 生效范围 60~140 */
+#define FZ_DEPTH_KP_MIN          5.0f
+#define FZ_DEPTH_KP_MAX          40.0f
+#define FZ_DEPTH_KI_MIN         -2.0f
+#define FZ_DEPTH_KI_MAX          2.0f
+#define FZ_DEPTH_KD_MIN          10.0f
+#define FZ_DEPTH_KD_MAX          200.0f
+#define FZ_DEPTH_ERANGE          2.0f     /* ±2 m */
+#define FZ_DEPTH_ECRANGE         0.5f     /* ±0.5 m/s */
+#define FZ_DEPTH_DALPHA          0.85f    /* 微分低通，与普通 PID 一致 */
 
 /* ---- 俯仰环 ---- */
 #define PID_PITCH_KP             45.0f

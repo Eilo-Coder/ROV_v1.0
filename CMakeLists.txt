@@ -74,6 +74,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 
     # ---------------- Components：算法与设备 ----------------
     Components/Algorithm/Src/PID.c
+    Components/Algorithm/Src/FuzzyPID.c
     Components/Algorithm/Src/LPF.c
     Components/Algorithm/Src/Attitude.c
     Components/Device/Src/Bmi088.c
@@ -81,6 +82,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Components/Device/Src/MiniPC.c
     Components/Device/Src/MS5837.c
     Components/Device/Src/AnoDT.c
+    Components/Device/Src/Servo.c
 )
 
 # Add include paths

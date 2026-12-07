@@ -36,6 +36,7 @@
 #include "bsp_adc.h"
 #include "Attitude.h"
 #include "PID.h"
+#include "FuzzyPID.h"
 #include "LPF.h"
 #include <math.h>
 #include <string.h>
@@ -47,6 +48,9 @@ PID_Info_TypeDef Move_Pid_Depth;
 PID_Info_TypeDef Move_Pid_Pitch;
 PID_Info_TypeDef Move_Pid_Roll;
 PID_Info_TypeDef Move_Pid_Yaw;
+
+/** 深度环模糊 PID 实例（与上面的普通 PID 并存，由 Mode 位 FuzzyDepth 切换） */
+FuzzyPID_t Move_FuzzyDepth;
 
 /** 反馈低通滤波器（抑制传感器短时波动，避免微分项放大噪声）。 */
 static LowPassFilter1p_Info_TypeDef s_lpf_pitch;
@@ -98,6 +102,24 @@ static void Move_InitPid(void)
     PID_Init(&Move_Pid_Roll,  PID_POSITION, roll_param);
     PID_Init(&Move_Pid_Yaw,   PID_POSITION, yaw_param);
 
+    /* 深度环模糊 PID —— 参数与上面的普通 PID 同源，便于上板对比 */
+    {
+        FuzzyPID_Param_t fz;
+        fz.BaseKp   = FZ_DEPTH_BASE_KP;  fz.BaseKi   = FZ_DEPTH_BASE_KI;  fz.BaseKd   = FZ_DEPTH_BASE_KD;
+        fz.ScaleKp  = FZ_DEPTH_SCALE_KP; fz.ScaleKi  = FZ_DEPTH_SCALE_KI; fz.ScaleKd  = FZ_DEPTH_SCALE_KD;
+        fz.KpMin    = FZ_DEPTH_KP_MIN;   fz.KpMax    = FZ_DEPTH_KP_MAX;
+        fz.KiMin    = FZ_DEPTH_KI_MIN;   fz.KiMax    = FZ_DEPTH_KI_MAX;
+        fz.KdMin    = FZ_DEPTH_KD_MIN;   fz.KdMax    = FZ_DEPTH_KD_MAX;
+        fz.OutMin   = -PID_DEPTH_LIMIT_OUT; fz.OutMax = PID_DEPTH_LIMIT_OUT;
+        fz.IntMin   = -PID_DEPTH_LIMIT_INTEGRAL; fz.IntMax = PID_DEPTH_LIMIT_INTEGRAL;
+        fz.Deadband = PID_DEADBAND;
+        fz.DAlpha   = FZ_DEPTH_DALPHA;
+        fz.ERange   = FZ_DEPTH_ERANGE;
+        fz.EcRange  = FZ_DEPTH_ECRANGE;
+        fz.Dt       = (float)PERIOD_MOVE_MS / 1000.0f;
+        FuzzyPID_Init(&Move_FuzzyDepth, &fz);
+    }
+
     LowPassFilter1p_Init(&s_lpf_pitch, POSE_FDB_LPF_ALPHA);
     LowPassFilter1p_Init(&s_lpf_roll,  POSE_FDB_LPF_ALPHA);
     LowPassFilter1p_Init(&s_lpf_depth, DEPTH_FDB_LPF_ALPHA);
@@ -110,6 +132,7 @@ static void Move_ClearPid(void)
     Move_Pid_Pitch.PID_Calc_Clear(&Move_Pid_Pitch);
     Move_Pid_Roll.PID_Calc_Clear(&Move_Pid_Roll);
     Move_Pid_Yaw.PID_Calc_Clear(&Move_Pid_Yaw);
+    FuzzyPID_Reset(&Move_FuzzyDepth);
 }
 
 /**
@@ -244,7 +267,15 @@ void Move_Task(void *argument)
             if (target < DEPTH_MIN_TARGET) { target = DEPTH_MIN_TARGET; }
             if (target > DEPTH_MAX_TARGET) { target = DEPTH_MAX_TARGET; }
 
-            axis[2] = (int16_t)PID_Calculate(&Move_Pid_Depth, target, fdb_depth);
+            /* Bit6 决定用哪套深度环：1=模糊 PID，0=普通 PID（对照基准） */
+            if ((ctrl.Mode & (uint16_t)FuzzyDepth) != 0U)
+            {
+                axis[2] = (int16_t)FuzzyPID_Calculate(&Move_FuzzyDepth, target, fdb_depth);
+            }
+            else
+            {
+                axis[2] = (int16_t)PID_Calculate(&Move_Pid_Depth, target, fdb_depth);
+            }
         }
         else
         {
