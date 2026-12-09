@@ -116,7 +116,7 @@ void SBUS_TO_RC(const uint8_t *sbus_buf, Remote_Control_Typedef *remote_ctrl)
     remote_ctrl->FrameLost = (sbus_buf[SBUS_FLAG_IDX] >> 2) & 0x01U;
     remote_ctrl->Failsafe  = (sbus_buf[SBUS_FLAG_IDX] >> 3) & 0x01U;
 
-    /* 注：拨杆状态判断由应用层（Control_Task）周期调用 SBUS_Channel_State_Update */
+    /* 注：拨杆状态判断由应用层（ControlTask_Function）周期调用 SBUS_Channel_State_Update */
 }
 
 /* [4] 接收接口 -------------------------------------------------------------- */
@@ -157,7 +157,7 @@ bool Remote_Data_Check(void)
  *         落在死区（500~800 / 1300~1800 / 边界值）时保持上一状态，防止临界抖动
  *         边沿触发：仅在状态变化瞬间调用一次已注册的回调
  *         CH[i] 为数组形式访问（与 CH1~CH16 共用同一块内存）
- * @note   由应用层周期调用（如 Control_Task），回调在任务上下文执行
+ * @note   由应用层周期调用（如 ControlTask_Function），回调在任务上下文执行
  */
 void SBUS_Channel_State_Update(Remote_Control_Typedef *remote_ctrl)
 {

@@ -26,7 +26,7 @@ extern "C" {
 
 /**
  * @brief 连续多少次 Data_Check 没拿到"合法且未失控"的帧，判为失联（ConnectState = 0）。
- *        Remote_Task 10ms 调一次 -> 50 次 = 500ms。
+ *        RemoteTaskFunction 10ms 调一次 -> 50 次 = 500ms。
  *        用调用次数而不是 tick，是因为设备层拿不到系统时间。
  */
 #define SBUS_LINK_LOST_CHECKS  50u
@@ -104,7 +104,7 @@ void Remote_UART_Init(void);
  * @brief  SBUS 接收处理：有新帧就判断帧头帧尾，合法则解析到 remote_control；
  *        同时按调用次数做失联超时判定。
  * @retval true = 本次收到了一帧合法数据；false = 无新帧 / 帧不合法 / 失控保护中
- * @note   必须由 Remote_Task 每 10ms 周期调用，失联判定靠调用次数计
+ * @note   必须由 RemoteTaskFunction 每 10ms 周期调用，失联判定靠调用次数计
  */
 bool Remote_Data_Check(void);
 

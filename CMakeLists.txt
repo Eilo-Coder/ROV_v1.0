@@ -71,6 +71,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     BSP/Src/bsp_uart.c
     BSP/Src/bsp_can.c
     BSP/Src/bsp_dwt.c
+    BSP/Src/bsp_soft_i2c.c
 
     # ---------------- Components：算法与设备 ----------------
     Components/Algorithm/Src/PID.c

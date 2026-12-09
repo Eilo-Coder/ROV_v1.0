@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    MS5837.c
-  * @brief   MS5837-30BA 压力/温度传感器驱动（软件 I2C + 二阶补偿）
+  * @brief   MS5837-30BA 压力/温度传感器驱动（协议 + 二阶补偿）
   * @details 相比旧工程的修正：
   *            1. WaitAck 成功路径补 return（旧版漏写，返回值是未定义行为）
   *            2. 微秒延时用 DWT_Delay_us（旧版是依赖优化级别的空循环）
@@ -9,150 +9,42 @@
   *            4. dT/温度修正全用有符号 int，消除负温分支的无符号减法错误
   *            5. 深度按 (P_mbar - 水面基准) * 100 / (rho*g) 换算成**米**
   *               （旧版只做 P/10 相减，得到的其实是 mbar 差值，1 m 水深会读成 ~98）
+  *
+  *          软件 I2C 的时序与事务已抽到 BSP/bsp_soft_i2c.c，本文件只发命令、算数据，
+  *          不再直接操作 GPIO。换引脚改 bsp_soft_i2c.c 的 s_bus_cfg[] 即可。
   ******************************************************************************
   */
 
 /* Includes ------------------------------------------------------------------*/
 #include "MS5837.h"
-#include "main.h"
-#include "bsp_dwt.h"
+#include "bsp_soft_i2c.h"
 #include "cmsis_os2.h"
 
-/* ---------------- 软件 I2C 引脚（CubeMX 已配 SCL=PP / SDA=OD） ---------------- */
-#define MS5837_SCL_SET()   HAL_GPIO_WritePin(MS5837_SCL_GPIO_Port, MS5837_SCL_Pin, GPIO_PIN_SET)
-#define MS5837_SCL_CLR()   HAL_GPIO_WritePin(MS5837_SCL_GPIO_Port, MS5837_SCL_Pin, GPIO_PIN_RESET)
-/* SDA 是开漏：写 1 即释放总线，此时读 IDR 得到的就是总线电平，无需切 GPIO 方向 */
-#define MS5837_SDA_SET()   HAL_GPIO_WritePin(MS5837_SDA_GPIO_Port, MS5837_SDA_Pin, GPIO_PIN_SET)
-#define MS5837_SDA_CLR()   HAL_GPIO_WritePin(MS5837_SDA_GPIO_Port, MS5837_SDA_Pin, GPIO_PIN_RESET)
-#define MS5837_SDA_READ()  HAL_GPIO_ReadPin(MS5837_SDA_GPIO_Port, MS5837_SDA_Pin)
+/* ---------------- 器件常量 ---------------- */
 
-/* ---------------- MS5837 命令（30BA，7 位地址 0x76） ---------------- */
-#define MS5837_I2C_ADDR_W     0xECU   /* 0x76 << 1 */
-#define MS5837_I2C_ADDR_R     0xEDU   /* (0x76 << 1) | 1 */
-#define MS5837_CMD_RESET      0x1EU
-#define MS5837_CMD_ADC_READ   0x00U
-#define MS5837_CMD_PROM_BASE  0xA0U
+/** 7 位从机地址（读写方向位由 BSP 层拼，不要自己左移） */
+#define MS5837_I2C_ADDR7       0x76U
+
+/** 挂在哪一路软件 I2C 上（对应 bsp_soft_i2c.c 的 s_bus_cfg[]） */
+#define MS5837_SI2C_BUS        BSP_SI2C_1
+
+#define MS5837_CMD_RESET       0x1EU
+#define MS5837_CMD_ADC_READ    0x00U
+#define MS5837_CMD_PROM_BASE   0xA0U
 
 /* OSR=1024：转换典型 2.44 ms / 最大 3.10 ms；等 4 ms 留余量，两次共 8 ms < 20 ms 任务周期 */
-#define MS5837_CMD_D1         0x44U
-#define MS5837_CMD_D2         0x54U
+#define MS5837_CMD_D1          0x44U
+#define MS5837_CMD_D2          0x54U
 #define MS5837_CONVERT_WAIT_MS 4U
 
-/** ACK 等待上限（次）。传感器不在线时能有限退出，不永久卡死任务。 */
-#define MS5837_ACK_TIMEOUT    200U
+/** 复位后等 PROM 可访问的时间（ms）。 */
+#define MS5837_RESET_WAIT_MS   10U
 
 /* ---------------- 内部状态 ---------------- */
 static uint16_t s_prom[8];      /* PROM word0=CRC+序列号, word1..6=校准系数 */
 static bool     s_initialized;
 static bool     s_surface_locked;
 static float    s_surface_mbar;  /* 水面基准压力（mbar） */
-
-/* ---------------- 软件 I2C 原语 ---------------- */
-
-static void MS5837_I2cStart(void)
-{
-    MS5837_SDA_SET();
-    MS5837_SCL_SET();
-    DWT_Delay_us(2);
-    MS5837_SDA_CLR();
-    DWT_Delay_us(2);
-    MS5837_SCL_CLR();
-}
-
-static void MS5837_I2cStop(void)
-{
-    MS5837_SCL_CLR();
-    MS5837_SDA_CLR();
-    DWT_Delay_us(2);
-    MS5837_SCL_SET();
-    DWT_Delay_us(2);
-    MS5837_SDA_SET();   /* 释放总线 */
-}
-
-/** @return true = 收到 ACK；false = 超时（传感器未连接/总线异常） */
-static bool MS5837_I2cWaitAck(void)
-{
-    uint16_t timeout = MS5837_ACK_TIMEOUT;
-
-    MS5837_SDA_SET();       /* 释放 SDA，交给从机拉低 */
-    DWT_Delay_us(2);
-    MS5837_SCL_SET();
-    DWT_Delay_us(2);
-
-    while (MS5837_SDA_READ() != GPIO_PIN_RESET)
-    {
-        if (--timeout == 0U)
-        {
-            MS5837_I2cStop();
-            return false;
-        }
-        DWT_Delay_us(1);
-    }
-
-    MS5837_SCL_CLR();
-    return true;
-}
-
-static void MS5837_I2cSendByte(uint8_t dat)
-{
-    uint8_t i;
-
-    for (i = 0U; i < 8U; i++)
-    {
-        MS5837_SCL_CLR();
-        if ((dat & 0x80U) != 0U) { MS5837_SDA_SET(); }
-        else                     { MS5837_SDA_CLR(); }
-        DWT_Delay_us(2);
-        MS5837_SCL_SET();
-        DWT_Delay_us(2);
-        dat <<= 1;
-    }
-    MS5837_SCL_CLR();
-}
-
-/**
- * @brief 读一个字节并发送 ACK/NACK。
- * @param ack true=读完发 ACK（继续读）；false=发 NACK（本次读完）
- */
-static uint8_t MS5837_I2cReadByte(bool ack)
-{
-    uint8_t i;
-    uint8_t value = 0U;
-
-    MS5837_SDA_SET();       /* 释放总线，准备采样从机输出 */
-    for (i = 0U; i < 8U; i++)
-    {
-        MS5837_SCL_CLR();
-        DWT_Delay_us(2);
-        MS5837_SCL_SET();
-        value <<= 1;
-        if (MS5837_SDA_READ() != GPIO_PIN_RESET) { value |= 1U; }
-        DWT_Delay_us(2);
-    }
-    MS5837_SCL_CLR();
-
-    if (ack) { MS5837_SDA_CLR(); }  /* ACK = 拉低 SDA */
-    else     { MS5837_SDA_SET(); }  /* NACK = 释放 SDA */
-    DWT_Delay_us(2);
-    MS5837_SCL_SET();
-    DWT_Delay_us(2);
-    MS5837_SCL_CLR();
-    MS5837_SDA_SET();               /* 恢复空闲 */
-
-    return value;
-}
-
-/** 写一个寄存器（命令）字节，带 ACK 检查 */
-static bool MS5837_WriteCmd(uint8_t cmd)
-{
-    MS5837_I2cStart();
-    MS5837_I2cSendByte(MS5837_I2C_ADDR_W);
-    if (!MS5837_I2cWaitAck()) { return false; }
-    MS5837_I2cSendByte(cmd);
-    if (!MS5837_I2cWaitAck()) { return false; }
-    MS5837_I2cStop();
-    return true;
-}
 
 /* ---------------- PROM CRC4（datasheet / BlueRobotics 参考实现） ---------------- */
 
@@ -185,32 +77,29 @@ static uint8_t MS5837_Crc4(const uint16_t *prom)
 
 bool MS5837_Init(void)
 {
-    uint8_t i;
+    uint8_t  i;
+    uint8_t  cmd;
+    uint8_t  buf[2];
 
     s_initialized    = false;
     s_surface_locked = false;
     s_surface_mbar   = 0.0f;
 
-    /* 复位。复位命令无 ACK 语义，不检查返回值；失败会在后面 PROM CRC 处暴露。 */
-    (void)MS5837_WriteCmd(MS5837_CMD_RESET);
-    osDelay(10);    /* datasheet: 复位后需等待 PROM 可访问 */
+    /* 复位。复位命令无 ACK 语义，失败会在后面 PROM CRC 处暴露。 */
+    cmd = MS5837_CMD_RESET;
+    (void)BSP_SI2C_SendBytes(MS5837_SI2C_BUS, MS5837_I2C_ADDR7, &cmd, 1U);
+    osDelay(MS5837_RESET_WAIT_MS);
 
     /* 读 PROM word0..7（word0 高 4 位就是出厂 CRC） */
     for (i = 0U; i < 8U; i++)
     {
-        MS5837_I2cStart();
-        MS5837_I2cSendByte(MS5837_I2C_ADDR_W);
-        if (!MS5837_I2cWaitAck()) { return false; }
-        MS5837_I2cSendByte((uint8_t)(MS5837_CMD_PROM_BASE + (uint8_t)(i * 2U)));
-        if (!MS5837_I2cWaitAck()) { return false; }
-        MS5837_I2cStop();
-
-        MS5837_I2cStart();
-        MS5837_I2cSendByte(MS5837_I2C_ADDR_R);
-        if (!MS5837_I2cWaitAck()) { return false; }
-        s_prom[i] = (uint16_t)(((uint16_t)MS5837_I2cReadByte(true) << 8) |
-                               (uint16_t)MS5837_I2cReadByte(false));
-        MS5837_I2cStop();
+        if (!BSP_SI2C_ReadRegs(MS5837_SI2C_BUS, MS5837_I2C_ADDR7,
+                               (uint8_t)(MS5837_CMD_PROM_BASE + (uint8_t)(i * 2U)),
+                               buf, 2U))
+        {
+            return false;
+        }
+        s_prom[i] = (uint16_t)(((uint16_t)buf[0] << 8) | (uint16_t)buf[1]);
     }
 
     /* CRC 不过说明 PROM 读错了（I2C 噪声 / 传感器没接），不能拿去算深度 */
@@ -231,23 +120,14 @@ static bool MS5837_ReadAdc(uint8_t cmd, uint32_t *out)
 {
     uint8_t b[3];
 
-    if (!MS5837_WriteCmd(cmd)) { return false; }
+    if (!BSP_SI2C_SendBytes(MS5837_SI2C_BUS, MS5837_I2C_ADDR7, &cmd, 1U)) { return false; }
     osDelay(MS5837_CONVERT_WAIT_MS);    /* 让出 CPU，不阻塞低优先级任务 */
 
-    MS5837_I2cStart();
-    MS5837_I2cSendByte(MS5837_I2C_ADDR_W);
-    if (!MS5837_I2cWaitAck()) { return false; }
-    MS5837_I2cSendByte(MS5837_CMD_ADC_READ);
-    if (!MS5837_I2cWaitAck()) { return false; }
-    MS5837_I2cStop();
-
-    MS5837_I2cStart();
-    MS5837_I2cSendByte(MS5837_I2C_ADDR_R);
-    if (!MS5837_I2cWaitAck()) { return false; }
-    b[0] = MS5837_I2cReadByte(true);
-    b[1] = MS5837_I2cReadByte(true);
-    b[2] = MS5837_I2cReadByte(false);
-    MS5837_I2cStop();
+    if (!BSP_SI2C_ReadRegs(MS5837_SI2C_BUS, MS5837_I2C_ADDR7,
+                           MS5837_CMD_ADC_READ, b, 3U))
+    {
+        return false;
+    }
 
     *out = ((uint32_t)b[0] << 16) | ((uint32_t)b[1] << 8) | (uint32_t)b[2];
     return true;

@@ -1,7 +1,7 @@
 /**
   * @file    ledout_task.c
   * @brief   2 路探照灯 PWM
-  * @note    入口函数 LedOut_Task 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
+  * @note    入口函数 LedOutTaskFunction 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
   *          函数名必须与 .ioc 的 Entry Function 逐字一致（As external 约定）。
   *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
   */
@@ -15,7 +15,7 @@
 #include "app_rov.h"
 #include "bsp_pwm.h"
 
-void LedOut_Task(void *argument)
+void LedOutTaskFunction(void *argument)
 {
     (void)argument;
     uint32_t tick = osKernelGetTickCount();

@@ -1,7 +1,7 @@
 /**
   * @file    remote_task.c
   * @brief   SBUS 遥控输入：调 Remote_Data_Check() 解析，合法帧投 SbusMessageQueue
-  * @note    入口函数 Remote_Task 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
+  * @note    入口函数 RemoteTaskFunction 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
   *          函数名必须与 .ioc 的 Entry Function 逐字一致（As external 约定）。
   *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
   *          本任务不含协议逻辑：解析在 Components/Device/Remote_Control.c。
@@ -36,7 +36,7 @@ static void Remote_Publish(void)
     (void)xQueueOverwrite(SbusMessageQueueHandle, &msg);
 }
 
-void Remote_Task(void *argument)
+void RemoteTaskFunction(void *argument)
 {
     (void)argument;
     uint32_t tick = osKernelGetTickCount();
@@ -45,7 +45,7 @@ void Remote_Task(void *argument)
     {
         /* ⚠️ 必须无条件发布，不能写成 if (Remote_Data_Check()) { Remote_Publish(); }
            SBUS_TrackLink 每次调用都会更新 ConnectState，失联后它会变成 0；
-           但如果只在收到帧时才发布，这个 0 永远刷不进队列，Control_Task 会一直
+           但如果只在收到帧时才发布，这个 0 永远刷不进队列，ControlTask_Function 会一直
            看到旧的 Connect=1 —— SBUS 就永久霸占控制源，拔掉遥控器后上位机再也
            抢不回控制权。host_task 的 Host_Publish 也是同样的无条件发布写法。 */
         (void)Remote_Data_Check();

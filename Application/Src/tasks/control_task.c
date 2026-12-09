@@ -1,7 +1,7 @@
 /**
  * @file    control_task.c
  * @brief   输入汇聚与模式仲裁（全系统主干枢纽）
- * @note    入口函数 Control_Task 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
+ * @note    入口函数 ControlTask_Function 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
  *          函数名必须与 .ioc 的 Entry Function 逐字一致（As external 约定）。
  *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
  *
@@ -301,7 +301,7 @@ static void Control_FromHost(const MiniPC_Ctrl_t *hc, RovControl_t *ctrl)
 
 /* ========================== 任务入口 ========================== */
 
-void Control_Task(void *argument)
+void ControlTask_Function(void *argument)
 {
     (void)argument;
 

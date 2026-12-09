@@ -1,10 +1,10 @@
 /**
   * @file    host_task.c
   * @brief   上位机（MiniPC，USART6）链路任务：周期收控制帧、每 100ms 发一帧遥测应答
-  * @note    入口函数 Host_Task 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
+  * @note    入口函数 HostTaskFunction 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
   *          函数名必须与 .ioc 的 Entry Function 逐字一致（As external 约定）。
   *          本任务不含协议逻辑：解析/滤波/编码在 Components/Device/MiniPC.c，
-  *          控制指令由 Control_Task 直接调 MiniPC_GetCtrl() 取，不走队列。
+  *          控制指令由 ControlTask_Function 直接调 MiniPC_GetCtrl() 取，不走队列。
   *
   *          一个循环做两件事（顺序固定）：
   *            1. MiniPC_Data_Check()      收字节、扫帧、解析、更新链路状态
@@ -27,7 +27,7 @@
 
 /**
  * PressureMsg_t.temp（int32_t）的小数比例。
- * Pressure_Task 目前还是 TODO，落实时按它实际填的单位改这里：
+ * PressureTaskFunction 目前还是 TODO，落实时按它实际填的单位改这里：
  * 0.01f = 存的是 2350 表示 23.50℃。
  */
 #define HOST_PRESSURE_TEMP_SCALE    0.01f
@@ -89,7 +89,7 @@ static void Host_SendAck(void)
 /* 任务入口                                                                    */
 /* -------------------------------------------------------------------------- */
 
-void Host_Task(void *argument)
+void HostTaskFunction(void *argument)
 {
     (void)argument;
     uint32_t tick = osKernelGetTickCount();

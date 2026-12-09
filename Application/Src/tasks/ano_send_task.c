@@ -28,7 +28,7 @@ typedef struct
     uint16_t len;
 } AnoTxPacket_t;
 
-void AnoSend_Task(void *argument)
+void AnoSendTaskFunction(void *argument)
 {
     (void)argument;
     uint32_t      tick = osKernelGetTickCount();

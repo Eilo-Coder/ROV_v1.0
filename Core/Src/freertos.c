@@ -272,19 +272,19 @@ const osMutexAttr_t wiz_mutex_attributes = {
 /* USER CODE END FunctionPrototypes */
 
 void StartDefaultTask(void *argument);
-extern void Imu_Task(void *argument);
-extern void Pressure_Task(void *argument);
-extern void Move_Task(void *argument);
-extern void Control_Task(void *argument);
-extern void Remote_Task(void *argument);
-extern void Host_Task(void *argument);
-extern void Servo_Task(void *argument);
-extern void Led_Task(void *argument);
-extern void LedOut_Task(void *argument);
-extern void AnoReceive_Task(void *argument);
-extern void AnoWrite_Task(void *argument);
-extern void AnoSend_Task(void *argument);
-extern void NetSend_Task(void *argument);
+extern void ImuTaskFunction(void *argument);
+extern void PressureTaskFunction(void *argument);
+extern void MoveTaskFunction(void *argument);
+extern void ControlTask_Function(void *argument);
+extern void RemoteTaskFunction(void *argument);
+extern void HostTaskFunction(void *argument);
+extern void ServoTaskFunction(void *argument);
+extern void LedTaskFunction(void *argument);
+extern void LedOutTaskFunction(void *argument);
+extern void AnoReceiveTaskFunction(void *argument);
+extern void AnoWriteTaskFunction(void *argument);
+extern void AnoSendTaskFunction(void *argument);
+extern void StartNetSendTaskFunction(void *argument);
 
 extern void MX_USB_DEVICE_Init(void);
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
@@ -437,43 +437,43 @@ void MX_FREERTOS_Init(void) {
   defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
 
   /* creation of ImuTask */
-  ImuTaskHandle = osThreadNew(Imu_Task, NULL, &ImuTask_attributes);
+  ImuTaskHandle = osThreadNew(ImuTaskFunction, NULL, &ImuTask_attributes);
 
   /* creation of PressureTask */
-  PressureTaskHandle = osThreadNew(Pressure_Task, NULL, &PressureTask_attributes);
+  PressureTaskHandle = osThreadNew(PressureTaskFunction, NULL, &PressureTask_attributes);
 
   /* creation of MoveTask */
-  MoveTaskHandle = osThreadNew(Move_Task, NULL, &MoveTask_attributes);
+  MoveTaskHandle = osThreadNew(MoveTaskFunction, NULL, &MoveTask_attributes);
 
   /* creation of ControlTask */
-  ControlTaskHandle = osThreadNew(Control_Task, NULL, &ControlTask_attributes);
+  ControlTaskHandle = osThreadNew(ControlTask_Function, NULL, &ControlTask_attributes);
 
   /* creation of RemoteTask */
-  RemoteTaskHandle = osThreadNew(Remote_Task, NULL, &RemoteTask_attributes);
+  RemoteTaskHandle = osThreadNew(RemoteTaskFunction, NULL, &RemoteTask_attributes);
 
   /* creation of HostTask */
-  HostTaskHandle = osThreadNew(Host_Task, NULL, &HostTask_attributes);
+  HostTaskHandle = osThreadNew(HostTaskFunction, NULL, &HostTask_attributes);
 
   /* creation of ServoTask */
-  ServoTaskHandle = osThreadNew(Servo_Task, NULL, &ServoTask_attributes);
+  ServoTaskHandle = osThreadNew(ServoTaskFunction, NULL, &ServoTask_attributes);
 
   /* creation of LedTask */
-  LedTaskHandle = osThreadNew(Led_Task, NULL, &LedTask_attributes);
+  LedTaskHandle = osThreadNew(LedTaskFunction, NULL, &LedTask_attributes);
 
   /* creation of LedOutTask */
-  LedOutTaskHandle = osThreadNew(LedOut_Task, NULL, &LedOutTask_attributes);
+  LedOutTaskHandle = osThreadNew(LedOutTaskFunction, NULL, &LedOutTask_attributes);
 
   /* creation of AnoReceiveTask */
-  AnoReceiveTaskHandle = osThreadNew(AnoReceive_Task, NULL, &AnoReceiveTask_attributes);
+  AnoReceiveTaskHandle = osThreadNew(AnoReceiveTaskFunction, NULL, &AnoReceiveTask_attributes);
 
   /* creation of AnoWriteTask */
-  AnoWriteTaskHandle = osThreadNew(AnoWrite_Task, NULL, &AnoWriteTask_attributes);
+  AnoWriteTaskHandle = osThreadNew(AnoWriteTaskFunction, NULL, &AnoWriteTask_attributes);
 
   /* creation of AnoSendTask */
-  AnoSendTaskHandle = osThreadNew(AnoSend_Task, NULL, &AnoSendTask_attributes);
+  AnoSendTaskHandle = osThreadNew(AnoSendTaskFunction, NULL, &AnoSendTask_attributes);
 
   /* creation of StartNetSendTask */
-  StartNetSendTaskHandle = osThreadNew(NetSend_Task, NULL, &StartNetSendTask_attributes);
+  StartNetSendTaskHandle = osThreadNew(StartNetSendTaskFunction, NULL, &StartNetSendTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */

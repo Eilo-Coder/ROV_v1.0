@@ -65,7 +65,7 @@ extern "C" {
  */
 #define MINIPC_RX_ACC_NUM            128U
 
-/** 应答帧发送周期（ms）。Host_Task 按 tick 计时，到点就发一帧 0xD1。 */
+/** 应答帧发送周期（ms）。HostTaskFunction 按 tick 计时，到点就发一帧 0xD1。 */
 #define MINIPC_ACK_PERIOD_MS         100U
 
 /* ---- 上行遥测的编码比例（见文件头的编码契约表） ---- */
@@ -92,10 +92,10 @@ extern "C" {
 
 /**
  * @brief 连续多少次 Data_Check 没收到任何合法帧判为失联。
- *        Host_Task 50ms 调一次 -> 40 次 = 2s。
+ *        HostTaskFunction 50ms 调一次 -> 40 次 = 2s。
  * @note  链路跟踪统计的是**任意功能码的合法帧**（含 0xC4），不是只看 0xC1：
  *        上位机 0xC1 的发送频率远低于 0xC4，只看 0xC1 会把上位机误判成失联，
- *        导致 linked 反复掉 0 -> Control_Task 清零 Mode -> 推进器不出力。
+ *        导致 linked 反复掉 0 -> ControlTask_Function 清零 Mode -> 推进器不出力。
  */
 #define MINIPC_LINK_LOST_CHECKS     40U
 
@@ -190,13 +190,13 @@ void MiniPC_UART_Init(void);
 /**
  * @brief  MiniPC 接收处理，每次调用做三件事：取字节 -> 扫描成帧 -> 解析+数据处理。
  * @retval true = 本次收到至少一帧 0xC1 控制帧；false = 无新字节或没扫出 0xC1
- * @note   必须周期调用（Host_Task 50ms）：失联判定靠调用次数计。
+ * @note   必须周期调用（HostTaskFunction 50ms）：失联判定靠调用次数计。
  *         **不要求单次 IDLE 长度恰好 17**：内部用累积区拼接，粘包（一帧接一帧）、
  *         断帧（一帧被 IDLE 切开）、噪声前缀都能正确处理。
  */
 bool MiniPC_Data_Check(void);
 
-/** @brief 取最近一帧（已滤波/死区）的常量指针，供 Control_Task 直接读 ±1000 的轴向量。 */
+/** @brief 取最近一帧（已滤波/死区）的常量指针，供 ControlTask_Function 直接读 ±1000 的轴向量。 */
 const MiniPC_Ctrl_t *MiniPC_GetCtrl(void);
 
 /* ---------- 发送 ---------- */

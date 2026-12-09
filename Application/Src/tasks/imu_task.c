@@ -1,7 +1,7 @@
 /**
   * @file    imu_task.c
   * @brief   BMI088 六轴采样（开机零偏校准 + 周期发布）
-  * @note    入口函数 Imu_Task 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
+  * @note    入口函数 ImuTaskFunction 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
   *          函数名必须与 .ioc 的 Entry Function 逐字一致（As external 约定）。
   *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
   *
@@ -84,7 +84,7 @@
 #include "Bmi088.h"
 #include "Attitude.h"
 
-void Imu_Task(void *argument)
+void ImuTaskFunction(void *argument)
 {
     (void)argument;
     uint32_t tick;

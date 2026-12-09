@@ -22,7 +22,7 @@
 /** ANO 遥控失联判定：超过此毫秒数没收到遥控帧就把 Connect 清 0。 */
 #define ANO_LINK_TIMEOUT_MS     500U
 
-/* 钩子（Host_Task 上下文）写入，本任务读取。用序号判断新帧，避免加锁。 */
+/* 钩子（HostTaskFunction 上下文）写入，本任务读取。用序号判断新帧，避免加锁。 */
 static AnoDtRemote_t s_pending;
 static volatile uint16_t s_seq;
 static AnoRemoteMsg_t s_published;
@@ -54,7 +54,7 @@ static uint16_t AnoRx_Hook(const uint8_t *buf, uint16_t avail)
     return frame_len;
 }
 
-void AnoReceive_Task(void *argument)
+void AnoReceiveTaskFunction(void *argument)
 {
     (void)argument;
     uint32_t tick = osKernelGetTickCount();

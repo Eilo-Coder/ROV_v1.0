@@ -4,6 +4,7 @@
   */
 #include "bsp.h"
 #include "bsp_dwt.h"
+#include "bsp_soft_i2c.h"
 #include "main.h"
 
 void BSP_Init(void)
@@ -22,4 +23,8 @@ void BSP_Init(void)
     /* 串口接收由设备层注册后启动（Remote_UART_Init / MiniPC_UART_Init），见 App_Init */
     BSP_ADC_Init();
     BSP_CAN_Init();
+
+    /* 软件 I2C 总线：拉回空闲态 + 9 时钟恢复（上电时从机可能还拽着 SDA）。
+       引脚方向已由 CubeMX 的 gpio.c 配好，这里只管电平与总线恢复。 */
+    BSP_SI2C_Init();
 }

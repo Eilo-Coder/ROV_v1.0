@@ -14,7 +14,7 @@ extern "C" {
   * @param  argument 未使用（CMSIS-RTOS V2 线程入口固定签名）
   * @note   由 CubeMX 的 MX_FREERTOS_Init() 创建，不要手工 osThreadNew。
   */
-void Control_Task(void *argument);
+void ControlTask_Function(void *argument);
 
 #ifdef __cplusplus
 }

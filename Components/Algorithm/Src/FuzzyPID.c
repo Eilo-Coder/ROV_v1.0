@@ -33,7 +33,7 @@ static float FP_Quantize(float x, float range)
     return FP_Clamp(q, -3.0f, 3.0f);
 }
 
-/* ---------- 规则表：与 KC_ROV 工程完全一致（行=e，列=ec，均 NB..PB） ---------- */
+/* ---------- 规则表：（行=e，列=ec，均 NB..PB） ---------- */
 
 static const int8_t s_kp_rule[FP_TERMS][FP_TERMS] =
 {

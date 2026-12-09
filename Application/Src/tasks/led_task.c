@@ -1,7 +1,7 @@
 /**
   * @file    led_task.c
   * @brief   运行状态指示（心跳 / 告警）
-  * @note    入口函数 Led_Task 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
+  * @note    入口函数 LedTaskFunction 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
   *          函数名必须与 .ioc 的 Entry Function 逐字一致（As external 约定）。
   *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
   *
@@ -378,7 +378,7 @@ static void Led_SelectPatterns(const LedState_t *s, LedPattern_t *pat)
 /* 任务入口                                                                    */
 /* -------------------------------------------------------------------------- */
 
-void Led_Task(void *argument)
+void LedTaskFunction(void *argument)
 {
     (void)argument;
     uint32_t tick = osKernelGetTickCount();

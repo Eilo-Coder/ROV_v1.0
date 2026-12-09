@@ -1,10 +1,11 @@
 /**
   ******************************************************************************
   * @file    MS5837.h
-  * @brief   MS5837-30BA 压力/温度传感器驱动 —— 软件 I2C（PB10=SCL / PB11=SDA）
+  * @brief   MS5837-30BA 压力/温度传感器驱动
   * @details 从旧工程 2603-WBROV-EDU-Firmware/User/Sensor/ms5837 移植，按新工程约定：
-  *            - 软件 I2C 引脚由 main.h 的 MS5837_SCL/SDA 宏给出，与 CubeMX 一致
-  *            - 微秒延时用 DWT_Delay_us（旧工程是空循环，随编译优化变化）
+  *            - **软件 I2C 走 BSP 层**（BSP/bsp_soft_i2c.h），本驱动不直接碰 GPIO。
+  *              引脚是 PB10=SCL / PB11=SDA，配置在 bsp_soft_i2c.c 的 s_bus_cfg[BSP_SI2C_1]；
+  *              换引脚只改那一行，本文件不用动
   *            - PROM 上电读 6 组校准系数并做 CRC4 校验，失败不进入闭环
   *            - 二阶温度补偿按 datasheet / BlueRobotics 参考实现，用 int64 避免溢出
   *            - 深度输出**米**（新工程定深阈值 0.5~8.0 m 依赖此单位），

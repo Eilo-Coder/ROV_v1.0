@@ -1,7 +1,7 @@
 /**
  * @file    move_task.c
  * @brief   四轴 PID 闭环 + 八推进器混控 + DShot 输出
- * @note    入口函数 Move_Task 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
+ * @note    入口函数 MoveTaskFunction 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
  *          函数名必须与 .ioc 的 Entry Function 逐字一致（As external 约定）。
  *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
  *
@@ -167,7 +167,7 @@ static void Move_Mix(const int16_t axis[6], int16_t out[BSP_DSHOT_MOTOR_COUNT])
 
 /* ========================== 任务入口 ========================== */
 
-void Move_Task(void *argument)
+void MoveTaskFunction(void *argument)
 {
     (void)argument;
 
