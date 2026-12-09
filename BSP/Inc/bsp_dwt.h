@@ -26,9 +26,9 @@ extern "C" {
   */
 typedef struct
 {
-    uint32_t s;
-    uint16_t ms;
-    uint16_t us;
+    uint32_t s;  /**< 秒 */
+    uint16_t ms;  /**< 毫秒 */
+    uint16_t us;  /**< 微秒 */
 } DWT_Time_Typedef;
 
 /* Exported macros -----------------------------------------------------------*/

@@ -27,15 +27,15 @@ extern "C" {
 /**
  * @brief 矩阵运算宏定义，映射 CMSIS-DSP 库的单精度浮点矩阵接口
  */
-#define Matrix             arm_matrix_instance_f32
-#define Matrix_64          arm_matrix_instance_f64
-#define Matrix_Init        arm_mat_init_f32
-#define Matrix_Add         arm_mat_add_f32
-#define Matrix_Subtract    arm_mat_sub_f32
-#define Matrix_Multiply    arm_mat_mult_f32
-#define Matrix_Transpose   arm_mat_trans_f32
-#define Matrix_Inverse     arm_mat_inverse_f32
-#define Matrix_Inverse_64  arm_mat_inverse_f64
+#define Matrix             arm_matrix_instance_f32  /**< 单精度矩阵类型别名 */
+#define Matrix_64          arm_matrix_instance_f64  /**< 双精度矩阵类型别名 */
+#define Matrix_Init        arm_mat_init_f32  /**< 矩阵初始化函数别名 */
+#define Matrix_Add         arm_mat_add_f32  /**< 矩阵加法函数别名 */
+#define Matrix_Subtract    arm_mat_sub_f32  /**< 矩阵减法函数别名 */
+#define Matrix_Multiply    arm_mat_mult_f32  /**< 矩阵乘法函数别名 */
+#define Matrix_Transpose   arm_mat_trans_f32  /**< 矩阵转置函数别名 */
+#define Matrix_Inverse     arm_mat_inverse_f32  /**< 单精度矩阵求逆函数别名 */
+#define Matrix_Inverse_64  arm_mat_inverse_f64  /**< 双精度矩阵求逆函数别名 */
 
 /**
  * @brief 递推最小二乘滤波器信息结构体

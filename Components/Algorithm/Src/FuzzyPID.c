@@ -3,12 +3,12 @@
   ******************************************************************************
   * @file           : FuzzyPID.c
   * @brief          : 二维模糊 PID 控制器实现
-  * @attention      : 算法源自 KC_ROV/MDK-ARM/fuzzy_pid.c，移植时做了如下修正：
-  *                   1) 头文件/实现形参名统一为 (Target, Measure)，消除调用歧义
-  *                   2) kp/ki/kd 限幅字段在旧工程是死数据，本实现真正启用
-  *                   3) 量化区间由固定的 ±100/±50 改为参数化（本工程按米标定）
-  *                   4) 修正隶属度边界浮点误差导致的不落入问题
-  *                   5) 解模糊的 Δ 归一化到 [-1,1]，ScaleKx 即为最大修正量
+  * @attention      : 实现要点：
+  *                   1) 形参统一为 (Target, Measure)，消除调用歧义；
+  *                   2) kp/ki/kd 限幅字段实际生效；
+  *                   3) 量化区间参数化，按米制标定；
+  *                   4) 处理隶属度边界的浮点误差，避免落入区间外；
+  *                   5) 解模糊结果归一化到 [-1,1]，ScaleKx 即为最大修正量。
   ******************************************************************************
   */
 /* USER CODE END Header */
@@ -229,7 +229,7 @@ float FuzzyPID_Calculate(FuzzyPID_t *fp, float Target, float Measure)
     info->DeltaKi = FP_Infer(s_ki_rule, e_idx, e_grad, ec_idx, ec_grad);
     info->DeltaKd = FP_Infer(s_kd_rule, e_idx, e_grad, ec_idx, ec_grad);
 
-    /* ---- 4. 参数整定（带硬限幅，修正旧工程限幅字段失效的问题） ---- */
+    /* ---- 4. 参数整定与硬限幅 ---- */
     info->Kp = FP_Clamp(p->BaseKp + info->DeltaKp * p->ScaleKp, p->KpMin, p->KpMax);
     info->Ki = FP_Clamp(p->BaseKi + info->DeltaKi * p->ScaleKi, p->KiMin, p->KiMax);
     info->Kd = FP_Clamp(p->BaseKd + info->DeltaKd * p->ScaleKd, p->KdMin, p->KdMax);

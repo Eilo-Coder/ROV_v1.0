@@ -2,14 +2,13 @@
   ******************************************************************************
   * @file    MS5837.h
   * @brief   MS5837-30BA 压力/温度传感器驱动
-  * @details 从旧工程 2603-WBROV-EDU-Firmware/User/Sensor/ms5837 移植，按新工程约定：
-  *            - **软件 I2C 走 BSP 层**（BSP/bsp_soft_i2c.h），本驱动不直接碰 GPIO。
-  *              引脚是 PB10=SCL / PB11=SDA，配置在 bsp_soft_i2c.c 的 s_bus_cfg[BSP_SI2C_1]；
-  *              换引脚只改那一行，本文件不用动
-  *            - PROM 上电读 6 组校准系数并做 CRC4 校验，失败不进入闭环
-  *            - 二阶温度补偿按 datasheet / BlueRobotics 参考实现，用 int64 避免溢出
-  *            - 深度输出**米**（新工程定深阈值 0.5~8.0 m 依赖此单位），
-  *              温度输出 **0.01℃ 整数**（host_task 按 HOST_PRESSURE_TEMP_SCALE=0.01 还原）
+  * @details 软件 I2C 走 BSP 层（BSP/bsp_soft_i2c.h），本驱动不直接操作 GPIO。
+  *          引脚为 PB10=SCL / PB11=SDA，配置在 bsp_soft_i2c.c 的 s_bus_cfg[BSP_SI2C_1]；
+  *          换引脚只改那一处配置。
+  *          PROM 上电读取 6 组校准系数并做 CRC4 校验，校验失败不进入定深闭环。
+  *          二阶温度补偿按 datasheet / BlueRobotics 参考实现，用 int64 避免溢出。
+  *          深度输出单位为米（定深阈值 0.5~8.0 m 依赖此单位），
+  *          温度输出为 0.01℃ 整数（host_task 按 HOST_PRESSURE_TEMP_SCALE=0.01 还原）。
   *
   *          ⚠️ 深度是"相对水面"值：水面基准在水面首次测量时锁定。
   *             上电时若传感器已浸水，深度零点会偏，需在空气中重新上电标定。

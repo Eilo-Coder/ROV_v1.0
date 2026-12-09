@@ -5,10 +5,10 @@
   *          函数名必须与 .ioc 的 Entry Function 逐字一致（As external 约定）。
   *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
   *
-  *          沿用旧工程约定：
-  *            - 前四路（Servo0~3）只在 RovStart（解锁）时跟随命令；未解锁保持上次值
-  *            - 后两路（Servo4~5）始终跟随命令（旧工程是云台/辅助机构）
-  *            - 命令 → 脉宽的限幅/低通/零位映射在设备层 Servo.c，本任务不重复实现
+  *          输出规则：
+  *            - 前四路（Servo0~3）仅在 RovStart（解锁）时跟随命令，未解锁保持上次值；
+  *            - 后两路（Servo4~5）始终跟随命令，用于云台/辅助机构；
+  *            - 命令 → 脉宽的限幅、低通、零位映射由设备层 Servo.c 实现。
   */
 #include "servo_task.h"
 #include "cmsis_os2.h"

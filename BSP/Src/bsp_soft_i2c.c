@@ -28,11 +28,11 @@
 typedef struct
 {
     GPIO_TypeDef *scl_port;
-    uint16_t      scl_pin;
+    uint16_t      scl_pin;  /**< SCL 引脚掩码 */
     GPIO_TypeDef *sda_port;
-    uint16_t      sda_pin;
-    uint8_t       half_period_us;
-    uint16_t      ack_timeout;
+    uint16_t      sda_pin;  /**< SDA 引脚掩码 */
+    uint8_t       half_period_us;  /**< 半周期延时（us） */
+    uint16_t      ack_timeout;  /**< 应答等待超时次数 */
 } BSP_SI2C_BusCfg_t;
 
 static const BSP_SI2C_BusCfg_t s_bus_cfg[BSP_SI2C_BUS_COUNT] =
@@ -103,7 +103,7 @@ static bool WaitAck(const BSP_SI2C_BusCfg_t *c)
 
 static void SendByteRaw(const BSP_SI2C_BusCfg_t *c, uint8_t dat)
 {
-    uint8_t i;
+    uint8_t i;  /**< 循环索引 */
 
     for (i = 0U; i < 8U; i++)
     {
@@ -120,7 +120,7 @@ static void SendByteRaw(const BSP_SI2C_BusCfg_t *c, uint8_t dat)
 
 static uint8_t ReadByteRaw(const BSP_SI2C_BusCfg_t *c, bool ack)
 {
-    uint8_t i;
+    uint8_t i;  /**< 循环索引 */
     uint8_t value = 0U;
 
     SdaSet(c);                       /* 释放总线，准备采样从机输出 */
@@ -156,7 +156,7 @@ static inline uint8_t AddrByte(uint8_t addr7, bool read)
 
 void BSP_SI2C_Init(void)
 {
-    uint32_t i;
+    uint32_t i;  /**< 循环索引 */
 
     for (i = 0U; i < (uint32_t)BSP_SI2C_BUS_COUNT; i++)
     {
@@ -167,7 +167,7 @@ void BSP_SI2C_Init(void)
 void BSP_SI2C_BusRecover(BSP_SI2C_Bus_e bus)
 {
     const BSP_SI2C_BusCfg_t *c = CfgOf(bus);
-    uint8_t i;
+    uint8_t i;  /**< 循环索引 */
 
     if (c == NULL) { return; }
 
@@ -207,7 +207,7 @@ bool BSP_SI2C_SendBytes(BSP_SI2C_Bus_e bus, uint8_t addr7,
                         const uint8_t *data, uint16_t len)
 {
     const BSP_SI2C_BusCfg_t *c = CfgOf(bus);
-    uint16_t i;
+    uint16_t i;  /**< 循环索引 */
 
     if (c == NULL) { return false; }
     if ((len > 0U) && (data == NULL)) { return false; }
@@ -230,7 +230,7 @@ bool BSP_SI2C_ReceiveBytes(BSP_SI2C_Bus_e bus, uint8_t addr7,
                            uint8_t *buf, uint16_t len)
 {
     const BSP_SI2C_BusCfg_t *c = CfgOf(bus);
-    uint16_t i;
+    uint16_t i;  /**< 循环索引 */
 
     if ((c == NULL) || (buf == NULL) || (len == 0U)) { return false; }
 
@@ -251,7 +251,7 @@ bool BSP_SI2C_WriteRegs(BSP_SI2C_Bus_e bus, uint8_t addr7, uint8_t cmd,
                         const uint8_t *data, uint16_t len)
 {
     const BSP_SI2C_BusCfg_t *c = CfgOf(bus);
-    uint16_t i;
+    uint16_t i;  /**< 循环索引 */
 
     if (c == NULL) { return false; }
     if ((len > 0U) && (data == NULL)) { return false; }
@@ -277,7 +277,7 @@ bool BSP_SI2C_ReadRegs(BSP_SI2C_Bus_e bus, uint8_t addr7, uint8_t cmd,
                        uint8_t *buf, uint16_t len)
 {
     const BSP_SI2C_BusCfg_t *c = CfgOf(bus);
-    uint16_t i;
+    uint16_t i;  /**< 循环索引 */
 
     if ((c == NULL) || (buf == NULL) || (len == 0U)) { return false; }
 

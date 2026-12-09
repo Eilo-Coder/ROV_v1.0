@@ -17,9 +17,8 @@
  *            8. 汇总状态投进 RovStatusQueueHandle
  *
  *          ┌──────────────── ⚠️ 两个必须知道的前提 ────────────────
- *          1. **姿态用角度制**。旧工程的 get_angle 来自闭源库 libahrs.a，
- *             无法确认返回弧度还是度；本工程统一用 Attitude_Info.*_deg。
- *             这直接影响 PID 参数是否可用 —— 见 app_config.h 的 PID 段落说明。
+ *          1. **姿态使用角度制**：角度来自 Attitude_Info.*_deg，PID 参数按角度制标定。
+ *             修改角度单位前必须重新整定，见 app_config.h 的 PID 段落说明。
  *          2. **深度依赖 pressure_task**。深度数据无效时本任务会自动关闭定深、
  *             改走开环 SpeedZ，并置 Move_Block_DepthInvalid，
  *             避免 PID 因为"还没到目标深度"而一直全速下潜。

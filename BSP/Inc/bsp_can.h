@@ -9,7 +9,7 @@
 
 #include <stdint.h>
 
-#define BSP_CAN_MAX_DLC         8U
+#define BSP_CAN_MAX_DLC         8U  /**< CAN 帧最大数据长度（字节） */
 
 /** 启动 CAN1 并配置全通过滤波器。 */
 void BSP_CAN_Init(void);

@@ -5,7 +5,7 @@
   *            1) 向 MiniPC 注册旁路钩子（0xAA 帧交 ANO 解析）
   *            2) 把解析结果投递到 AnoRemoteRxQueueHandle
   *            3) 链路超时管理 —— 失联必须把 Connect 清 0，否则会永久霸占控制权
-  *              （旧工程 SBUS 踩过这个坑：失联后 0 刷不进队列，上位机再也抢不回控制权）
+  *              （失联时必须把 0 写入队列，否则上位机无法重新接管控制权）
   */
 #include "ano_receive_task.h"
 #include "cmsis_os2.h"

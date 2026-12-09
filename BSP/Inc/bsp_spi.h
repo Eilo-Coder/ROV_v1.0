@@ -9,7 +9,7 @@
 
 #include <stdint.h>
 
-#define BSP_SPI_TIMEOUT_MS      100U
+#define BSP_SPI_TIMEOUT_MS      100U  /**< SPI 操作超时时间（ms） */
 
 /** 初始化标记（CubeMX 已完成硬件初始化，这里只做状态复位）。 */
 void BSP_SPI_Init(void);

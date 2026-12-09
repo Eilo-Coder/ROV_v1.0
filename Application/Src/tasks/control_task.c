@@ -1,23 +1,16 @@
 /**
  * @file    control_task.c
- * @brief   输入汇聚与模式仲裁（全系统主干枢纽）
+ * @brief   输入汇聚与模式仲裁：把三路遥控/上位机指令归一化为统一的 RovControl_t。
  * @note    入口函数 ControlTask_Function 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
- *          函数名必须与 .ioc 的 Entry Function 逐字一致（As external 约定）。
- *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
+ *          函数名必须与 .ioc 的 Entry Function 一致。
+ *          队列由 CubeMX 统一创建，本任务只使用句柄，不重复创建。
  *
- * @details
- *          ┌──────────────── 控制源优先级 ────────────────
- *          SBUS 遥控器  >  ANO 遥控  >  上位机（MiniPC）
- *          高优先级源在线时直接接管，低优先级源被忽略；全部离线时输出清零并停机。
- *          这是"物理遥控器永远能救回来"的安全设计 —— 上位机跑飞时拔掉网线、
- *          拿起遥控器就能接管。
+ * @details 控制源优先级：SBUS 遥控器 > ANO 遥控 > 上位机（MiniPC）。
+ *          高优先级源在线时直接接管；全部离线时清零输出并撤掉解锁位。
+ *          这样上位机异常时用物理遥控器即可接管，断缆时推进器停转。
  *
- *          ┌──────────────── ⚠️ 关于"界面控制模式 vs 手柄模式" ────────────────
- *          这两种模式是**上位机 PC 端**的概念，下位机**完全不知道**它们的区别。
- *          无论上位机处于哪种模式，最终都写进**同一个 0xC1 帧的同 11 个字节**，
- *          下位机收到后走完全相同的路径。
- *          所以"界面点按钮能控电机 + 手柄也能控"这个需求，
- *          **只要上位机把指令填进 0xC1 帧，下位机这一侧不需要任何改动就同时支持**。
+ *          上位机的「界面控制模式」和「手柄模式」对本任务没有区别：
+ *          两种模式的指令都写入同一个 0xC1 帧的相同字节，走同一条映射路径。
  */
 #include "control_task.h"
 #include "cmsis_os2.h"
@@ -44,7 +37,9 @@ typedef enum
 /* ========================== 内部函数 ========================== */
 
 /**
- * @brief  把一个值钳位到 ±CMD_SPEED_LIMIT。
+ * @brief 把速度指令钳位到 ±CMD_SPEED_LIMIT。
+ * @param v 待限幅的指令值。
+ * @return 限幅后的 16 位有符号指令。
  */
 static int16_t Control_Clamp(int32_t v)
 {
@@ -54,7 +49,9 @@ static int16_t Control_Clamp(int32_t v)
 }
 
 /**
- * @brief  把定深目标钳位到 [DEPTH_MIN_TARGET, DEPTH_MAX_TARGET]。
+ * @brief 把定深目标钳位到 [DEPTH_MIN_TARGET, DEPTH_MAX_TARGET]。
+ * @param d 目标深度（m）。
+ * @return 限幅后的目标深度（m）。
  */
 static float Control_ClampDepth(float d)
 {
@@ -66,10 +63,11 @@ static float Control_ClampDepth(float d)
 /* ---------- 各控制源的字段映射 ---------- */
 
 /**
- * @brief  SBUS 遥控器 -> RovControl_t
- * @note  SBUS 通道原始值 0~2047，中位约 1024。这里先减去中位再乘系数，
- *        与旧工程 ControlTask.c 的 SBUS 分支保持一致（系数取自旧代码）。
- *        ⚠️ CH5 / CH7 的模式切换阈值同样照搬旧工程，换遥控器后必须复核。
+ * @brief 把 SBUS 遥控器通道映射为统一控制命令。
+ * @param sbus SBUS 通道数据，原始值 0~2047，中位约 1024。
+ * @param ctrl 输出的控制命令。
+ * @note  各通道先减去中位 1024 转为有符号量；CH5 / CH7 的拨杆阈值
+ *        与具体遥控器型号相关，更换遥控器后需复核。
  */
 static void Control_FromSbus(const SbusMsg_t *sbus, RovControl_t *ctrl)
 {
@@ -81,7 +79,7 @@ static void Control_FromSbus(const SbusMsg_t *sbus, RovControl_t *ctrl)
     ctrl->SpeedX = Control_Clamp(ch1);
     ctrl->SpeedY = Control_Clamp(ch2);
 
-    /* CH5：三档拨杆决定解锁与航向保持（旧工程阈值：<400 锁 / >600 解锁+航向） */
+    /* CH5：三档拨杆决定解锁与航向保持；>1600 解锁+航向，>600 仅解锁 */
     ctrl->Mode &= (uint16_t)~(RovStart | YawControl);
     if (sbus->CH5 > 1600U)
     {
@@ -92,7 +90,7 @@ static void Control_FromSbus(const SbusMsg_t *sbus, RovControl_t *ctrl)
         ctrl->Mode |= (uint16_t)RovStart;
     }
 
-    /* CH7：组合切换姿态保持与深度保持（旧工程：居中=仅姿态 / >600=姿态+定深） */
+    /* CH7：居中=仅姿态保持，上拨=姿态+定深 */
     ctrl->Mode &= (uint16_t)~(PitchRollControl | DeepinControl);
     if (sbus->CH7 > 1600U)
     {
@@ -134,11 +132,10 @@ static void Control_FromSbus(const SbusMsg_t *sbus, RovControl_t *ctrl)
     ctrl->AnglePitch = 0.0f;
     ctrl->AngleRoll  = 0.0f;
 
-    /* ---- 舵机（照旧工程 SBUS 分支）----
-       CH6 拨杆边缘触发抓爪开合：推到一边翻转状态，输出 -300 / +100。
-       ⚠️ 旧工程这里 `Servo1 = 0` 少写花括号导致永远不可达，本实现修正：
-          CH8 在 ±900 内才作为 Servo1 输出，超出则回 0。
-       通道值先减 1024 转成"相对中值"，对齐旧工程的 0 中心量纲。 */
+    /* ---- 舵机 ----
+       CH6 拨杆边沿触发抓爪开合：推到一侧翻转状态，输出 -300 / +100。
+       CH8 在 ±900 内作为 Servo1 输出，超出范围回中位 0。
+       通道值先减 1024 转成相对中值，使输出以 0 为中心。 */
     {
         static uint8_t claw_closed = 0U;
         static uint8_t last_dir    = 0U;   /* 0=中位 1=上拨 2=下拨 */
@@ -162,9 +159,10 @@ static void Control_FromSbus(const SbusMsg_t *sbus, RovControl_t *ctrl)
 }
 
 /**
- * @brief  ANO 遥控 -> RovControl_t
- * @note  AnoRemoteMsg_t 的 CH1~CH4 已经是 ±1000 的成品值（旧工程同样直接乘 SpeedLimit），
- *        所以这里只做限幅。lock 字段决定是否解锁。
+ * @brief 把 ANO 遥控帧映射为统一控制命令。
+ * @param ano ANO 遥控数据，CH1~CH4 已是 ±1000 的成品值。
+ * @param ctrl 输出的控制命令。
+ * @note  lock 字段决定是否解锁；其余字段只做限幅后透传。
  */
 static void Control_FromAno(const AnoRemoteMsg_t *ano, RovControl_t *ctrl)
 {
@@ -178,9 +176,8 @@ static void Control_FromAno(const AnoRemoteMsg_t *ano, RovControl_t *ctrl)
     ctrl->SpeedY = Control_Clamp(ano->CH2);
     ctrl->SpeedZ = Control_Clamp(ano->CH3);
 
-    /* AnoRemoteMsg_t 没有独立的航向保持开关，这里沿用旧工程的做法：
-       航向保持由上层在进入本分支前已经置好的 YawControl 位决定。
-       ⚠️ 不要在这里先清 YawControl 再判断它 —— 那样条件恒为假，航向保持永远不生效。 */
+    /* ANO 帧没有独立的航向保持开关，由进入本分支前已置好的 YawControl 位决定。
+       注意不能在判断前清除该位，否则航向保持永远不会生效。 */
     if ((ctrl->Mode & YawControl) != 0U)
     {
         ctrl->AngleYaw += (float)ano->CH4 / 600.0f;
@@ -201,7 +198,7 @@ static void Control_FromAno(const AnoRemoteMsg_t *ano, RovControl_t *ctrl)
     ctrl->Led0 = (uint8_t)((ano->Led0 > 100) ? 100 : ((ano->Led0 < 0) ? 0 : ano->Led0));
     ctrl->Led1 = (uint8_t)((ano->Led1 > 100) ? 100 : ((ano->Led1 < 0) ? 0 : ano->Led1));
 
-    /* 舵机：ANO 遥控帧直接带 6 路舵机通道，原样透传（旧工程同样直传） */
+    /* 舵机：ANO 帧自带 6 路舵机通道，限幅后透传 */
     ctrl->Servo0 = Control_Clamp(ano->Servo0);
     ctrl->Servo1 = Control_Clamp(ano->Servo1);
     ctrl->Servo2 = Control_Clamp(ano->Servo2);
@@ -211,20 +208,12 @@ static void Control_FromAno(const AnoRemoteMsg_t *ano, RovControl_t *ctrl)
 }
 
 /**
- * @brief  上位机（MiniPC） -> RovControl_t
- * @note  ⚠️ 这里**没有**照抄旧工程的 `MoveFront * 10` 映射，原因见下：
- *
- *        旧工程 ControlTask.c 的 HostEn 分支做的是 `SpeedY = MoveFront * 10`，
- *        而 MoveFront 是 0~255，算出来 0~2550 再钳到 1000。
- *        结果是 **MoveFront ≥ 100 就已经满速**，0~39% 的摇杆行程被压缩成满量程，
- *        响应曲线严重非线性。
- *
- *        本工程直接用 `MiniPC_GetCtrl()` 的成品值 —— 设备层已经做完了
- *        "0~255 → ±1000 线性映射 + 一阶低通 + 死区"，所以这里只做限幅，
- *        摇杆行程和推力是线性关系。
- *
- * @note  失联（linked = 0）时设备层已经把 8 个运动量清零，这里再整体撤掉
- *        RovStart 做二次保险，避免推进器拿着最后一帧指令一直跑。
+ * @brief 把上位机（MiniPC）控制帧映射为统一控制命令。
+ * @param hc 上位机控制数据，四个轴向量已是 ±1000 的成品值。
+ * @param ctrl 输出的控制命令。
+ * @note  设备层已完成 0~255 → ±1000 的线性映射、一阶低通与死区处理，
+ *        这里只做限幅，摇杆行程与推力保持线性关系。
+ *        链路失联（linked = 0）时撤掉 RovStart，防止推进器继续执行最后一帧指令。
  */
 static void Control_FromHost(const MiniPC_Ctrl_t *hc, RovControl_t *ctrl)
 {
@@ -258,10 +247,8 @@ static void Control_FromHost(const MiniPC_Ctrl_t *hc, RovControl_t *ctrl)
         ctrl->Mode |= (uint16_t)YawControl;
     }
 
-    /* 有水平运动量时才锁航向，否则直接用偏航速度。
-       旧工程是"只要有水平运动就置 YawControl"，这样在只推摇杆不转向时
-       航向会被保持住（符合预期）；转向指令则走 SpeedYaw。
-       注意 YawControl 优先级高于 SpeedYaw：两者同时存在时以航向保持为准。 */
+    /* 有水平运动量时锁航向，使平移过程中船首方向保持稳定；
+       纯转向时用 SpeedYaw。YawControl 优先级高于 SpeedYaw。 */
     if ((hc->forward != 0) || (hc->strafe != 0))
     {
         ctrl->Mode |= (uint16_t)YawControl;
@@ -305,12 +292,12 @@ void ControlTask_Function(void *argument)
 {
     (void)argument;
 
-    uint32_t tick = osKernelGetTickCount();
-    RovControl_t     ctrl  = {0};
-    SbusMsg_t        sbus  = {0};
-    AnoRemoteMsg_t   ano   = {0};
-    const MiniPC_Ctrl_t *hc = MiniPC_GetCtrl();
-    uint8_t          src;
+    uint32_t tick = osKernelGetTickCount();          /* 周期调度基准时刻 */
+    RovControl_t     ctrl  = {0};                    /* 仲裁后的统一控制命令 */
+    SbusMsg_t        sbus  = {0};                    /* SBUS 输入缓存 */
+    AnoRemoteMsg_t   ano   = {0};                    /* ANO 输入缓存 */
+    const MiniPC_Ctrl_t *hc = MiniPC_GetCtrl();      /* 上位机控制数据（只读引用） */
+    uint8_t          src;                            /* 当前生效的控制源 */
 
     for (;;)
     {

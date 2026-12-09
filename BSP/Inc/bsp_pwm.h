@@ -12,11 +12,11 @@
 
 #include <stdint.h>
 
-#define BSP_SERVO_COUNT         6U
-#define BSP_LIGHT_COUNT         2U
-#define BSP_SERVO_MIN_US        500U
-#define BSP_SERVO_MID_US        1500U
-#define BSP_SERVO_MAX_US        2500U
+#define BSP_SERVO_COUNT         6U  /**< 舵机路数 */
+#define BSP_LIGHT_COUNT         2U  /**< 灯光路数 */
+#define BSP_SERVO_MIN_US        500U  /**< 舵机最小脉宽（us） */
+#define BSP_SERVO_MID_US        1500U  /**< 舵机中位脉宽（us） */
+#define BSP_SERVO_MAX_US        2500U  /**< 舵机最大脉宽（us） */
 
 /** 启动全部 PWM 通道。 */
 void BSP_PWM_Init(void);

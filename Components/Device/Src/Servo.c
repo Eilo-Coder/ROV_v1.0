@@ -40,7 +40,7 @@ void Servo_Update(const int16_t cmd[6])
         if (v < -SERVO_CMD_LIMIT) { v = -SERVO_CMD_LIMIT; }
 
         /* 2) 一阶低通：last = alpha*new + (1-alpha)*last
-           （与旧工程 filter(0.1f, ...) 完全一致；浮点状态模块私有） */
+           （浮点状态为模块私有） */
         s_last[i] = SERVO_LPF_ALPHA * (float)v + (1.0f - SERVO_LPF_ALPHA) * s_last[i];
 
         /* 3) 零位 + 偏移 → 脉宽；BSP_PWM_SetServo 内部再钳到 500~2500us */

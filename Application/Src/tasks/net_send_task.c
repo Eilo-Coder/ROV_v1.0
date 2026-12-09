@@ -24,7 +24,7 @@ void StartNetSendTaskFunction(void *argument)
 
         /* TODO: 轮询 5 个 socket：ANO / SDK1 / SDK2 / Remote / Ground */
         /* TODO: 共用 wizRecv 缓冲，访问前必须持有 wiz_mutexHandle */
-        /* 注意：函数名沿用 CubeMX 现状；建议改回 StartNetSendTask 与原工程一致 */
+        /* 函数名保持 CubeMX 生成的入口名 */
         tick += PERIOD_NET_MS;
         osDelayUntil(tick);
     }

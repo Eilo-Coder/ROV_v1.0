@@ -10,7 +10,7 @@
 
 #include <stdint.h>
 
-#define BSP_ADC_CH_COUNT        7U
+#define BSP_ADC_CH_COUNT        7U  /**< ADC 采样通道数 */
 #define BSP_ADC_IDX_BATTERY     4U      /* Rank5 = PC1 = BAT_ADC */
 #define BSP_ADC_VREF            3.3f
 #define BSP_ADC_FULL_SCALE      4095.0f /* 12 bit */

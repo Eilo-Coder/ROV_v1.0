@@ -24,24 +24,24 @@ extern "C" {
 /* 内存分配宏：本模块统一使用 User_malloc，可在包含本头文件前自行定义来替换 */
 #ifndef User_malloc
 #ifdef _CMSIS_OS_H
-#define User_malloc pvPortMalloc
+#define User_malloc pvPortMalloc  /**< 内存分配函数别名 */
 #else
-#define User_malloc malloc
+#define User_malloc malloc  /**< 内存分配函数别名 */
 #endif
 #endif
 
 /**
  * @brief 矩阵运算宏定义，映射 CMSIS-DSP 浮点矩阵函数
  */
-#define Matrix             arm_matrix_instance_f32
-#define Matrix_64          arm_matrix_instance_f64
-#define Matrix_Init        arm_mat_init_f32
-#define Matrix_Add         arm_mat_add_f32
-#define Matrix_Subtract    arm_mat_sub_f32
-#define Matrix_Multiply    arm_mat_mult_f32
-#define Matrix_Transpose   arm_mat_trans_f32
-#define Matrix_Inverse     arm_mat_inverse_f32
-#define Matrix_Inverse_64  arm_mat_inverse_f64
+#define Matrix             arm_matrix_instance_f32  /**< 单精度矩阵类型别名 */
+#define Matrix_64          arm_matrix_instance_f64  /**< 双精度矩阵类型别名 */
+#define Matrix_Init        arm_mat_init_f32  /**< 矩阵初始化函数别名 */
+#define Matrix_Add         arm_mat_add_f32  /**< 矩阵加法函数别名 */
+#define Matrix_Subtract    arm_mat_sub_f32  /**< 矩阵减法函数别名 */
+#define Matrix_Multiply    arm_mat_mult_f32  /**< 矩阵乘法函数别名 */
+#define Matrix_Transpose   arm_mat_trans_f32  /**< 矩阵转置函数别名 */
+#define Matrix_Inverse     arm_mat_inverse_f32  /**< 单精度矩阵求逆函数别名 */
+#define Matrix_Inverse_64  arm_mat_inverse_f64  /**< 双精度矩阵求逆函数别名 */
 
 /* 导出类型 ------------------------------------------------------------*/
 /**

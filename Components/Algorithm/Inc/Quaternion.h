@@ -30,7 +30,7 @@ extern "C" {
   */
 typedef struct
 {
-    bool Init;
+    bool Init;  /**< 初始化完成标志 */
 
     float quat[4];             /* 四元数 [q0, q1, q2, q3]                     */
     float Deviate[3];          /* 陀螺仪零偏估计 [bias_x, bias_y, 0]          */

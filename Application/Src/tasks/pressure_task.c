@@ -5,7 +5,7 @@
   *          函数名必须与 .ioc 的 Entry Function 逐字一致（As external 约定）。
   *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
   *
-  *          与旧工程一致的三件事：
+  *          本任务负责三件事：
   *            1. 初始化传感器成功后置位 PressureInit（move_task 的定深保护读这一位）
   *            2. 每 20 ms 读一次深度/温度，覆盖写进 1 深邮箱队列
   *            3. 读失败不发布假数据，只更新 connect_sta 并撤 PressureInit；

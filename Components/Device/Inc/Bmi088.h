@@ -23,49 +23,49 @@ extern "C" {
 
 /* Defines ------------------------------------------------------------------*/
 
-#define BMI088_TEMP_FACTOR 0.125f
-#define BMI088_TEMP_OFFSET 23.0f
+#define BMI088_TEMP_FACTOR 0.125f  /**< 温度转换系数（℃/LSB） */
+#define BMI088_TEMP_OFFSET 23.0f  /**< 温度零点偏移（℃） */
 
-#define BMI088_WRITE_ACCEL_REG_NUM 6
-#define BMI088_WRITE_GYRO_REG_NUM  6
+#define BMI088_WRITE_ACCEL_REG_NUM 6  /**< 加速度计连续写寄存器数 */
+#define BMI088_WRITE_GYRO_REG_NUM  6  /**< 陀螺仪连续写寄存器数 */
 
-#define BMI088_GYRO_DATA_READY_BIT  0
-#define BMI088_ACCEL_DATA_READY_BIT 1
-#define BMI088_ACCEL_TEMP_DATA_READY_BIT 2
+#define BMI088_GYRO_DATA_READY_BIT  0  /**< 陀螺仪数据就绪位 */
+#define BMI088_ACCEL_DATA_READY_BIT 1  /**< 加速度计数据就绪位 */
+#define BMI088_ACCEL_TEMP_DATA_READY_BIT 2  /**< 加速度计温度数据就绪位 */
 
-#define BMI088_LONG_DELAY_TIME      80
-#define BMI088_COM_WAIT_SENSOR_TIME 150
+#define BMI088_LONG_DELAY_TIME      80  /**< 长延时（ms） */
+#define BMI088_COM_WAIT_SENSOR_TIME 150  /**< 通信等待传感器时间（ms） */
 
-#define BMI088_ACCEL_IIC_ADDRESSE (0x18 << 1)
-#define BMI088_GYRO_IIC_ADDRESSE  (0x68 << 1)
+#define BMI088_ACCEL_IIC_ADDRESSE (0x18 << 1)  /**< 加速度计 I2C 地址（已含读写位偏移） */
+#define BMI088_GYRO_IIC_ADDRESSE  (0x68 << 1)  /**< 陀螺仪 I2C 地址（已含读写位偏移） */
 
 /* 加速度计量程灵敏度（m/s^2 / LSB） */
-#define BMI088_ACCEL_3G_SEN  0.0008974358974f
-#define BMI088_ACCEL_6G_SEN  0.00179443359375f
-#define BMI088_ACCEL_12G_SEN 0.0035888671875f
-#define BMI088_ACCEL_24G_SEN 0.007177734375f
+#define BMI088_ACCEL_3G_SEN  0.0008974358974f  /**< ±3g 量程灵敏度（m/s²/LSB） */
+#define BMI088_ACCEL_6G_SEN  0.00179443359375f  /**< ±6g 量程灵敏度（m/s²/LSB） */
+#define BMI088_ACCEL_12G_SEN 0.0035888671875f  /**< ±12g 量程灵敏度（m/s²/LSB） */
+#define BMI088_ACCEL_24G_SEN 0.007177734375f  /**< ±24g 量程灵敏度（m/s²/LSB） */
 
 /* 陀螺仪量程灵敏度（°/s / LSB）—— **本驱动对外统一用角度制** */
-#define BMI088_GYRO_2000_SEN_DPS 0.06103515625f
-#define BMI088_GYRO_1000_SEN_DPS 0.030517578125f
-#define BMI088_GYRO_500_SEN_DPS  0.0152587890625f
-#define BMI088_GYRO_250_SEN_DPS  0.00762939453125f
-#define BMI088_GYRO_125_SEN_DPS  0.003814697265625f
+#define BMI088_GYRO_2000_SEN_DPS 0.06103515625f  /**< ±2000 dps 灵敏度（°/s/LSB） */
+#define BMI088_GYRO_1000_SEN_DPS 0.030517578125f  /**< ±1000 dps 灵敏度（°/s/LSB） */
+#define BMI088_GYRO_500_SEN_DPS  0.0152587890625f  /**< ±500 dps 灵敏度（°/s/LSB） */
+#define BMI088_GYRO_250_SEN_DPS  0.00762939453125f  /**< ±250 dps 灵敏度（°/s/LSB） */
+#define BMI088_GYRO_125_SEN_DPS  0.003814697265625f  /**< ±125 dps 灵敏度（°/s/LSB） */
 
 /* 角度 ↔ 弧度换算 */
-#define BMI088_DEG_TO_RAD 0.017453292519943295f
-#define BMI088_RAD_TO_DEG 57.29577951308232f
+#define BMI088_DEG_TO_RAD 0.017453292519943295f  /**< 角度转弧度系数 */
+#define BMI088_RAD_TO_DEG 57.29577951308232f  /**< 弧度转角度系数 */
 
 /* 弧度制灵敏度（rad/s / LSB）。
    ⚠️ 当前业务**不使用**，保留仅为后续 AHRS 换算参考：
    `Components/Algorithm/Src/Quaternion.c` 的 QuaternionEKF_Update() 要求输入是 rad/s，
    而 `BMI088_Info.Gyro[]` 是 °/s —— 接姿态解算时必须先乘 BMI088_DEG_TO_RAD，
    否则积分出来的角度会大 57.3 倍。 */
-#define BMI088_GYRO_2000_SEN 0.00106526443603169529841533860381f
-#define BMI088_GYRO_1000_SEN 0.00053263221801584764920766930190693f
-#define BMI088_GYRO_500_SEN  0.00026631610900792382460383465095346f
-#define BMI088_GYRO_250_SEN  0.00013315805450396191230191732547673f
-#define BMI088_GYRO_125_SEN  0.000066579027251980956150958662738366f
+#define BMI088_GYRO_2000_SEN 0.00106526443603169529841533860381f  /**< ±2000 dps 灵敏度（rad/s/LSB） */
+#define BMI088_GYRO_1000_SEN 0.00053263221801584764920766930190693f  /**< ±1000 dps 灵敏度（rad/s/LSB） */
+#define BMI088_GYRO_500_SEN  0.00026631610900792382460383465095346f  /**< ±500 dps 灵敏度（rad/s/LSB） */
+#define BMI088_GYRO_250_SEN  0.00013315805450396191230191732547673f  /**< ±250 dps 灵敏度（rad/s/LSB） */
+#define BMI088_GYRO_125_SEN  0.000066579027251980956150958662738366f  /**< ±125 dps 灵敏度（rad/s/LSB） */
 
 /* Exported types ------------------------------------------------------------*/
 
@@ -94,13 +94,13 @@ typedef enum
 /** @brief IMU 原始传感器数据（16 位有符号整数） */
 typedef struct
 {
-    int16_t Accel_X;
-    int16_t Accel_Y;
-    int16_t Accel_Z;
-    int16_t Gyro_X;
-    int16_t Gyro_Y;
-    int16_t Gyro_Z;
-    int16_t Temperature;
+    int16_t Accel_X;  /**< 加速度 X 轴（m/s²） */
+    int16_t Accel_Y;  /**< 加速度 Y 轴（m/s²） */
+    int16_t Accel_Z;  /**< 加速度 Z 轴（m/s²） */
+    int16_t Gyro_X;  /**< 角速度 X 轴（°/s） */
+    int16_t Gyro_Y;  /**< 角速度 Y 轴（°/s） */
+    int16_t Gyro_Z;  /**< 角速度 Z 轴（°/s） */
+    int16_t Temperature;  /**< 温度（℃） */
 } MPU_Info_Typedef;
 
 /** @brief BMI088 完整数据（物理单位 + 原始值 + 零偏） */

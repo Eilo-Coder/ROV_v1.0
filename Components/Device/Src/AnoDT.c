@@ -9,13 +9,13 @@
 #include <string.h>
 
 /* 帧内固定偏移 */
-#define OFF_HEAD       0U
-#define OFF_DEVICE     1U
-#define OFF_DEST       2U
-#define OFF_ID         3U
-#define OFF_LEN_L      4U
+#define OFF_HEAD       0U  /**< 帧头在帧中的偏移 */
+#define OFF_DEVICE     1U  /**< 设备 ID 偏移 */
+#define OFF_DEST       2U  /**< 目标地址偏移 */
+#define OFF_ID         3U  /**< 帧 ID 偏移 */
+#define OFF_LEN_L      4U  /**< 长度低字节偏移 */
 #define OFF_LEN_H      5U
-#define OFF_PAYLOAD    6U
+#define OFF_PAYLOAD    6U  /**< 负载起始偏移 */
 #define FRAME_OVERHEAD 8U   /* 6 字节头 + 2 字节校验 */
 
 /** 小端读 int16 */
@@ -129,7 +129,7 @@ bool AnoDT_Parse(const uint8_t *frame, uint16_t len, AnoDtRemote_t *out)
     if (id == ANO_FRAME_ID_CMD)
     {
         /* 0xE0 命令：data[6]=CID，data[7]=子命令，data[8]=动作
-           沿用旧工程：0x10/0x00/0x01 解锁，0x02 上锁，0x03 清角度 */
+           0x10/0x00/0x01 解锁，0x02 上锁，0x03 清角度 */
         if (plen < 3U) { return false; }
         if ((frame[6] == 0x10U) && (frame[7] == 0x00U))
         {
@@ -183,7 +183,7 @@ uint16_t AnoDT_BuildCheck(uint8_t dest_addr, uint16_t cid, uint8_t sum1, uint8_t
     uint16_t n = Ano_BeginFrame(ANO_FRAME_ID_CHECK, dest_addr, 3U, buf, cap);
 
     if (n == 0U) { return 0U; }
-    /* 旧工程 Check 帧负载 = CID 低字节 + 请求帧 SUM1 + SUM2（共 3 字节） */
+    /* Check 帧负载：CID 低字节 + 请求帧 SUM1 + SUM2，共 3 字节 */
     buf[n++] = (uint8_t)(cid & 0xFFU);
     buf[n++] = sum1;
     buf[n++] = sum2;

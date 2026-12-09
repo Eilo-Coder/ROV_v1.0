@@ -55,8 +55,7 @@
   *          不需要额外的守护线程、信号量或软件定时器。
   *
   *          节奏刻意做成"短脉冲 + 长间隔"而不是方波：频率低、占空比小，看起来像心跳。
-  *          早先按原工程 easyblink 的 (4,125,250) 实现是 4 Hz、50% 占空比，
-  *          三个灯同时闪的时候非常晃眼，所以整体放慢到 2 s 一帧、占空比降到 30% 左右。
+  *          采用 2 s 一帧、约 30% 占空比的短脉冲节奏，避免多盏灯同时闪烁时晃眼。
   *          脉冲次数没变，所以灯语含义不变。所有节奏参数都在 app_config.h 里，可直接调。
   *
   *          本任务只写 PE2/PE3/PE4/PD11 四个 GPIO，不碰任何 PWM、队列创建或外设配置，
@@ -281,7 +280,7 @@ static void Led_ReadState(LedState_t *s)
     warning = App_RovGet()->Warning;
     App_RovUnlock();
 
-    /* 压力计：connect_sta 非 0 表示数据链路异常（原工程 MoveTask 就是这么判的） */
+    /* 压力计：connect_sta 非 0 表示数据链路异常 */
     s->pressure_bad = ((prs.connect_sta != 0U) || ((warning & PressrueDisconnect) != 0U)) ? 1U : 0U;
     s->imu_bad      = (((s->status & ImuInit) == 0U) || ((warning & ImuIniting) != 0U)) ? 1U : 0U;
     s->sbus_ok      = ((remote_control.ConnectState != 0U) && ((warning & RemoteDisconnect) == 0U)) ? 1U : 0U;
@@ -297,10 +296,9 @@ static void Led_ReadState(LedState_t *s)
   * @brief  按当前状态给四个灯各选一个图案。
   * @param  s   采集到的状态
   * @param  pat 输出数组，下标即 LedIdx_e（GREEN / RED / BLUE / BAT）
-  * @note   绿灯的"已解锁"必须读 Mode 而不是 Status —— 原工程 LedTask 写的是
-  *         `RovStatus & RovStart`，而 RovStart(1) 与 StatusType_e 的 RovInit(1)
-  *         数值相同、读的又是 Status 字段，导致那个 else if 永远进不去。
-  *         这里分开读：Mode 管解锁，Status 管初始化。
+  * @note   「已解锁」读 Mode 字段而非 Status：RovStart(1) 与 StatusType_e 的
+  *         RovInit(1) 数值相同，若从 Status 读取会混淆解锁态与初始化态。
+  *         Mode 表示解锁状态，Status 表示初始化状态。
   */
 static void Led_SelectPatterns(const LedState_t *s, LedPattern_t *pat)
 {

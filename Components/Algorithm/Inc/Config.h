@@ -26,7 +26,7 @@ extern "C" {
 
 /* Defines -------------------------------------------------------------------*/
 
-/** @brief 浮点运算的默认精度限定（与原工程保持一致） */
+/** @brief 浮点运算的默认精度限定的容差值 */
 #define ALGORITHM_FLOAT_EPSILON    1e-6f
 
 #ifdef __cplusplus

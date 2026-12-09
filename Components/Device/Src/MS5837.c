@@ -2,16 +2,14 @@
   ******************************************************************************
   * @file    MS5837.c
   * @brief   MS5837-30BA 压力/温度传感器驱动（协议 + 二阶补偿）
-  * @details 相比旧工程的修正：
-  *            1. WaitAck 成功路径补 return（旧版漏写，返回值是未定义行为）
-  *            2. 微秒延时用 DWT_Delay_us（旧版是依赖优化级别的空循环）
-  *            3. PROM 读 7 组并做 CRC4 校验，读错不进闭环
-  *            4. dT/温度修正全用有符号 int，消除负温分支的无符号减法错误
-  *            5. 深度按 (P_mbar - 水面基准) * 100 / (rho*g) 换算成**米**
-  *               （旧版只做 P/10 相减，得到的其实是 mbar 差值，1 m 水深会读成 ~98）
-  *
-  *          软件 I2C 的时序与事务已抽到 BSP/bsp_soft_i2c.c，本文件只发命令、算数据，
-  *          不再直接操作 GPIO。换引脚改 bsp_soft_i2c.c 的 s_bus_cfg[] 即可。
+  * @details 驱动实现要点：
+  *            - I2C 应答等待的所有分支都有明确返回值，不存在未定义返回路径；
+  *            - 微秒延时使用 DWT_Delay_us，不依赖编译器优化级别的空循环；
+  *            - PROM 读取 8 组数据并做 CRC4 校验，校验失败时不进入定深闭环；
+  *            - dT 与温度修正全程使用有符号整数，保证负温分支计算正确；
+  *            - 深度按 (P_mbar - 水面基准) * 100 / (rho * g) 换算成米。
+  *          软件 I2C 的时序与事务由 BSP/bsp_soft_i2c.c 提供，本文件只发送命令并计算数据，
+  *          不直接操作 GPIO。换引脚只需修改 bsp_soft_i2c.c 的 s_bus_cfg[]。
   ******************************************************************************
   */
 
@@ -28,13 +26,13 @@
 /** 挂在哪一路软件 I2C 上（对应 bsp_soft_i2c.c 的 s_bus_cfg[]） */
 #define MS5837_SI2C_BUS        BSP_SI2C_1
 
-#define MS5837_CMD_RESET       0x1EU
-#define MS5837_CMD_ADC_READ    0x00U
-#define MS5837_CMD_PROM_BASE   0xA0U
+#define MS5837_CMD_RESET       0x1EU  /**< 复位命令 */
+#define MS5837_CMD_ADC_READ    0x00U  /**< ADC 读数命令 */
+#define MS5837_CMD_PROM_BASE   0xA0U  /**< PROM 读取命令基址 */
 
 /* OSR=1024：转换典型 2.44 ms / 最大 3.10 ms；等 4 ms 留余量，两次共 8 ms < 20 ms 任务周期 */
-#define MS5837_CMD_D1          0x44U
-#define MS5837_CMD_D2          0x54U
+#define MS5837_CMD_D1          0x44U  /**< D1 压力转换命令（OSR=1024） */
+#define MS5837_CMD_D2          0x54U  /**< D2 温度转换命令（OSR=1024） */
 #define MS5837_CONVERT_WAIT_MS 4U
 
 /** 复位后等 PROM 可访问的时间（ms）。 */
@@ -157,7 +155,7 @@ bool MS5837_Read(MS5837_Data_t *data)
     /* ---- 一阶补偿（30BA）----
        dT = D2 - C5*2^8；TEMP = 2000 + dT*C6/2^23
        OFF = C2*2^16 + C4*dT/2^7；SENS = C1*2^15 + C3*dT/2^8
-       dT 用 int32：低温时 dT 为负，旧工程用 uint64 会在减法处回绕。 */
+       dT 用 int32：低温时 dT 为负，用无符号类型会在减法处回绕。 */
     dT   = (int32_t)d2 - (int32_t)s_prom[5] * 256;
     temp = 2000 + ((int64_t)dT * (int64_t)s_prom[6]) / 8388608LL;
     off  = (int64_t)s_prom[2] * 65536LL + ((int64_t)s_prom[4] * (int64_t)dT) / 128LL;

@@ -8,7 +8,7 @@
   *          TIM3_CH1  PB4    TIM3_CH2  PB5    TIM3_CH3  PB0    TIM3_CH4  PB1
   *          DMA：TIM1 用 DMA2_Stream3/2/6/4，TIM3 用 DMA1_Stream4/5/7/2（全部已使能中断）。
   *
-  *          ┌──────────────── ⚠️ 两个定时器时钟不同（本工程最关键的一个坑）────────────────
+  *          ┌──────────────── ⚠️ 两个定时器时钟不同 ────────────────
   *          本板 SYSCLK = 168 MHz，APB1 = 42 MHz、APB2 = 84 MHz。
   *          定时器时钟 = 2 × APB 频率（APB 分频系数 > 1 时），所以：
   *              TIM1（挂在 APB2）= 2 × 84  = **168 MHz**
@@ -20,7 +20,7 @@
   *          ┌──────────────── DShot 帧格式 ────────────────
   *          16 位 = 11 位油门 + 1 位遥测请求 + 4 位 CRC（按半字节异或）。
   *          每个位用定时器比较值表示：bit0 高电平占 1/3 周期，bit1 占 2/3 周期
-  *          （30/60/90，与旧工程实测可用的比例一致）。
+  *          （30/60/90）。
   *          帧后补 2 个 0 比较值作为复位间隔，所以 DMA 缓冲长度是 18。
   *
   * @warning 首次上电务必**断开推进器**或把机体固定住，逐一单路低推力验证方向和量程。
@@ -33,14 +33,14 @@
 #include <stdbool.h>
 
 /** 推进器路数。 */
-#define BSP_DSHOT_MOTOR_COUNT        8U
+#define BSP_DSHOT_MOTOR_COUNT        8U  /**< 推进器路数 */
 
 /** DShot 有效油门编码范围（11 位油门）。 */
 #define BSP_DSHOT_MIN_THROTTLE       48U     /**< 最小有效油门，低于此值电调不认 */
 #define BSP_DSHOT_MAX_THROTTLE       2047U   /**< 最大油门 */
 
 /** 推力指令的满量程（BSP_DShot_Write 的输入范围 ±999）。 */
-#define BSP_DSHOT_THRUST_LIMIT       999
+#define BSP_DSHOT_THRUST_LIMIT       999  /**< 推力指令满量程 */
 
 /**
  * @brief 推进器索引。
@@ -82,33 +82,31 @@ typedef enum
  * @brief 输出方向系数（+1 或 -1）。
  * @note  装反一个电机就把它对应的系数改成 -1，**不要**去改混控公式的符号。
  */
-#define BSP_DSHOT_DIR_LEFT_FRONT          (+1)
-#define BSP_DSHOT_DIR_LEFT_MIDDLE         (+1)
-#define BSP_DSHOT_DIR_LEFT_BACK           (+1)
-#define BSP_DSHOT_DIR_RIGHT_FRONT         (+1)
-#define BSP_DSHOT_DIR_RIGHT_MIDDLE        (+1)
-#define BSP_DSHOT_DIR_RIGHT_BACK          (+1)
-#define BSP_DSHOT_DIR_EIGHT_LEFT_MIDDLE   (+1)
-#define BSP_DSHOT_DIR_EIGHT_RIGHT_MIDDLE  (+1)
+#define BSP_DSHOT_DIR_LEFT_FRONT          (+1)  /**< 左前推进器方向系数 */
+#define BSP_DSHOT_DIR_LEFT_MIDDLE         (+1)  /**< 左中推进器方向系数 */
+#define BSP_DSHOT_DIR_LEFT_BACK           (+1)  /**< 左后推进器方向系数 */
+#define BSP_DSHOT_DIR_RIGHT_FRONT         (+1)  /**< 右前推进器方向系数 */
+#define BSP_DSHOT_DIR_RIGHT_MIDDLE        (+1)  /**< 右中推进器方向系数 */
+#define BSP_DSHOT_DIR_RIGHT_BACK          (+1)  /**< 右后推进器方向系数 */
+#define BSP_DSHOT_DIR_EIGHT_LEFT_MIDDLE   (+1)  /**< 八推布局左中推进器方向系数 */
+#define BSP_DSHOT_DIR_EIGHT_RIGHT_MIDDLE  (+1)  /**< 八推布局右中推进器方向系数 */
 
 /**
- * @brief 整机输出取反。
- * @note  旧工程 RovDshotUpdate 里对每一路做了 `value = -value`。
- *        这是"全机统一反一次"，和单路方向系数是两个独立维度：
- *        先乘单路方向系数，再乘这个整机符号。保留它是为了和旧工程行为一致。
+ * @brief 整机输出取反系数。
+ * @note  与单路方向系数是两个独立维度：先乘单路方向系数，再乘这个整机符号。
+ *        调整全机方向时改这里；调整单台推进器方向时改对应的 BSP_DSHOT_DIR_*。
  */
-#define BSP_DSHOT_GLOBAL_SIGN             (-1)
+#define BSP_DSHOT_GLOBAL_SIGN             (-1)  /**< 整机输出符号 */
 
 /**
  * @brief 推力低通系数：新值权重（0~1）。
- * @note  `out = NEW_WEIGHT * 新值 + (1 - NEW_WEIGHT) * 上一次输出`。
- *        0.2 = 偏柔（与旧工程一致），能抑制启动冲击但会让响应变"黏"；
- *        调大到 0.5~1.0 更跟手。设为 1.0 等于关闭滤波。
+ * @note  滤波公式为 out = NEW_WEIGHT * 新值 + (1 - NEW_WEIGHT) * 上一次输出。
+ *        0.2 偏柔，能抑制启动冲击但响应偏慢；0.5~1.0 更跟手，1.0 等于关闭滤波。
  */
-#define BSP_DSHOT_LPF_NEW_WEIGHT          0.2f
+#define BSP_DSHOT_LPF_NEW_WEIGHT          0.2f  /**< 推力低通新值权重 */
 
 /** 低于此绝对值的输出直接清零，避免低推力区电机嗡嗡响（0 = 关闭）。 */
-#define BSP_DSHOT_ZERO_SNAP               1.0f
+#define BSP_DSHOT_ZERO_SNAP               1.0f  /**< 推力零值吸附阈值 */
 
 /* ========================== 运行状态 ========================== */
 

@@ -2,7 +2,7 @@
   ******************************************************************************
   * @file    AnoDT.h
   * @brief   ANO 地面站协议 —— 纯编解码层（与硬件/队列/RTOS 无关）
-  * @details 从旧工程 Ano_DT.c 移植"遥控接收 + 基础遥测"所需的最小子集，按新工程分层：
+  * @details 实现「遥控接收 + 基础遥测」所需的最小协议子集：
   *            - 本层只做帧校验、解析、组帧，不碰 BSP / 队列 / 任务
   *            - 上层（ano_receive_task / ano_send_task）负责取字节、投队列、发帧
   *
@@ -26,18 +26,18 @@ extern "C" {
 #include <stdbool.h>
 
 /* ---- 线协议常量 ---- */
-#define ANO_FRAME_HEAD         0xAAU
-#define ANO_DEVICE_ID          0x01U
-#define ANO_ADDR_SWJ           0xAFU
+#define ANO_FRAME_HEAD         0xAAU  /**< 帧头字节 */
+#define ANO_DEVICE_ID          0x01U  /**< 设备 ID */
+#define ANO_ADDR_SWJ           0xAFU  /**< 目标地址（SWJ） */
 
-#define ANO_FRAME_ID_CHECK     0x00U
-#define ANO_FRAME_ID_ATT       0x03U
-#define ANO_FRAME_ID_HEIGHT    0x05U
-#define ANO_FRAME_ID_REMOTE    0x40U
-#define ANO_FRAME_ID_CMD       0xE0U
+#define ANO_FRAME_ID_CHECK     0x00U  /**< Check 帧 ID */
+#define ANO_FRAME_ID_ATT       0x03U  /**< 姿态帧 ID */
+#define ANO_FRAME_ID_HEIGHT    0x05U  /**< 高度/深度帧 ID */
+#define ANO_FRAME_ID_REMOTE    0x40U  /**< 遥控帧 ID */
+#define ANO_FRAME_ID_CMD       0xE0U  /**< 命令帧 ID */
 
 /** 单帧最大字节数（遥控帧 36 + 余量）。 */
-#define ANO_FRAME_MAX          64U
+#define ANO_FRAME_MAX          64U  /**< 单帧最大字节数 */
 
 /**
  * @brief 解析结果：一帧 ANO 遥控/命令数据。
@@ -45,23 +45,23 @@ extern "C" {
  */
 typedef struct
 {
-    int16_t CH1;
-    int16_t CH2;
-    int16_t CH3;
-    int16_t CH4;
-    int16_t Servo0;
-    int16_t Servo1;
-    int16_t Servo2;
-    int16_t Servo3;
-    int16_t Servo4;
-    int16_t Servo5;
-    int16_t ROLL;
-    int16_t PITCH;
-    int16_t Led0;
-    int16_t Led1;
-    uint8_t lock;
-    uint8_t clear;
-    uint8_t ConnectState;
+    int16_t CH1;  /**< 左右平移通道 */
+    int16_t CH2;  /**< 前后通道 */
+    int16_t CH3;  /**< 垂向通道 */
+    int16_t CH4;  /**< 偏航通道 */
+    int16_t Servo0;  /**< 舵机 0 指令 */
+    int16_t Servo1;  /**< 舵机 1 指令 */
+    int16_t Servo2;  /**< 舵机 2 指令 */
+    int16_t Servo3;  /**< 舵机 3 指令 */
+    int16_t Servo4;  /**< 舵机 4 指令 */
+    int16_t Servo5;  /**< 舵机 5 指令 */
+    int16_t ROLL;  /**< 横滚通道原始值 */
+    int16_t PITCH;  /**< 俯仰通道原始值 */
+    int16_t Led0;  /**< 灯光 0 亮度 */
+    int16_t Led1;  /**< 灯光 1 亮度 */
+    uint8_t lock;  /**< 解锁标志 */
+    uint8_t clear;  /**< 清除标志 */
+    uint8_t ConnectState;  /**< 接收机在线标志 */
 } AnoDtRemote_t;
 
 /**
@@ -89,7 +89,7 @@ uint16_t AnoDT_BuildAttitude(float roll_deg, float pitch_deg, float yaw_deg,
 
 /**
  * @brief 组一帧高度/深度遥测（0x05）：bar / add / fuse（三个 int32，单位由上层约定）+ 状态。
- * @note  本工程没有气压计：bar 与 add 都填深度（cm），fuse 填深度（cm），state 填 0。
+ * @note  当前无气压计：bar 与 add 填深度（cm），fuse 填深度（cm），state 填 0。
  */
 uint16_t AnoDT_BuildHeight(int32_t depth_cm, uint8_t state, uint8_t *buf, uint16_t cap);
 

@@ -2,18 +2,11 @@
   * @file    bsp_dshot.c
   * @brief   八路 DShot 数字电调输出实现。
   *
-  * @details
-  *          ┌──────────────── 为什么不用 TIM13 中断重发 ────────────────
-  *          旧工程在 DshotInit() 里启动 TIM13 定时中断，靠 Dshot_IRQHandler() 周期重发
-  *          当前油门值。本工程**没有采用这个方案**，原因有三：
-  *            1. 新工程 TIM13 已被 CubeMX 配成 Period=3999、Prescaler=0（84 MHz 下
-  *               约 21 kHz），与旧工程的时序假设不同，改它会牵动 CubeMX 生成文件；
-  *            2. 旧工程在 MoveTask 初始化完成后就 `HAL_TIM_Base_Stop_IT(&htim13)`
-  *               停掉了它，说明它只用于上电预热阶段，后续靠 MoveTask 每 5 ms 调一次
-  *               RovDshotUpdate() 驱动 —— 也就是说**中断重发本来就是过渡方案**；
-  *            3. 多一个中断就多一处与 DMA 抢占的风险。
-  *          本驱动统一由 BSP_DShot_Write() 触发，调用者（move_task，5 ms 一次 = 200 Hz）
-  *          远高于电调要求的最低刷新率（约 20~50 Hz），足够。
+  * @details DShot 帧由 BSP_DShot_Write() 直接触发发送，不使用定时器中断周期重发。
+  *          调用者 move_task 每 5 ms 调用一次（200 Hz），远高于电调要求的
+  *          最低刷新率（约 20~50 Hz），因此无需额外的中断发送机制。
+  *          TIM13 保持 CubeMX 默认配置（Period=3999、Prescaler=0，84 MHz 下约 21 kHz），
+  *          本驱动不修改它，避免牵动 CubeMX 生成文件，也避免中断与 DMA 抢占的风险。
   */
 #include "bsp_dshot.h"
 #include "tim.h"
@@ -23,19 +16,19 @@
 /* ========================== 协议时序常量 ========================== */
 
 /**
- * DShot 位时序（与旧工程实测可用的比例一致）。
+ * DShot 位时序：电调靠高电平占空比区分 0/1，只要比例正确即可按分频缩放。
  * 一个位周期 = BSP_DSHOT_BIT_PERIOD 个定时器计数：
  *   bit0 高电平 = BIT_0 个计数（约 1/3 周期）
  *   bit1 高电平 = BIT_1 个计数（约 2/3 周期）
  * 电调靠"高电平占空比"区分 0/1，所以只要这两个比例对，绝对值可以按分频缩放。
  */
-#define BSP_DSHOT_BIT_0            30U
-#define BSP_DSHOT_BIT_1            60U
-#define BSP_DSHOT_BIT_PERIOD       90U
+#define BSP_DSHOT_BIT_0            30U  /**< 逻辑 0 的高电平计数（约 1/3 位周期） */
+#define BSP_DSHOT_BIT_1            60U  /**< 逻辑 1 的高电平计数（约 2/3 位周期） */
+#define BSP_DSHOT_BIT_PERIOD       90U  /**< 一个 DShot 位的定时器计数周期 */
 
 /** 一帧 = 16 个数据位 + 2 个复位间隔（比较值写 0）。 */
-#define BSP_DSHOT_FRAME_BITS       16U
-#define BSP_DSHOT_DMA_BUF_LEN      18U
+#define BSP_DSHOT_FRAME_BITS       16U  /**< DShot 帧的数据位数 */
+#define BSP_DSHOT_DMA_BUF_LEN      18U  /**< DMA 缓冲长度（16 数据位 + 2 复位间隔） */
 
 /**
  * 目标定时器计数频率（载波）。
@@ -44,13 +37,13 @@
  *   28 MHz / 90 = 311.1 kHz (DSHOT300)
  *   56 MHz / 90 = 622.2 kHz (DSHOT600)
  */
-#define BSP_DSHOT_CARRIER_150      14000000UL
-#define BSP_DSHOT_CARRIER_300      28000000UL
-#define BSP_DSHOT_CARRIER_600      56000000UL
+#define BSP_DSHOT_CARRIER_150      14000000UL  /**< DShot150 目标载波频率（Hz） */
+#define BSP_DSHOT_CARRIER_300      28000000UL  /**< DShot300 目标载波频率（Hz） */
+#define BSP_DSHOT_CARRIER_600      56000000UL  /**< DShot600 目标载波频率（Hz） */
 
 /** 定时器输入时钟（Hz）。TIM1 挂 APB2 = 168 MHz，TIM3 挂 APB1 = 84 MHz。 */
-#define BSP_DSHOT_CLK_TIM1         168000000UL
-#define BSP_DSHOT_CLK_TIM3          84000000UL
+#define BSP_DSHOT_CLK_TIM1         168000000UL  /**< TIM1 输入时钟（Hz，挂 APB2） */
+#define BSP_DSHOT_CLK_TIM3          84000000UL  /**< TIM3 输入时钟（Hz，挂 APB1） */
 
 /* ========================== 通道映射表 ========================== */
 
@@ -61,7 +54,7 @@
 typedef struct
 {
     TIM_HandleTypeDef *htim;
-    uint32_t           channel;
+    uint32_t           channel;     /**< 定时器通道号 */
     uint32_t           dma_id;      /**< TIM_DMA_ID_CCx */
     uint32_t           dma_flag;    /**< TIM_DMA_CCx */
     volatile uint32_t *ccr;         /**< 该通道的比较寄存器地址 */
@@ -104,7 +97,7 @@ static uint32_t BSP_DShot_CalcPrescaler(uint32_t timer_clock, uint32_t carrier)
  * @return 含 CRC 的 16 位帧
  * @note   帧结构：11 位油门 + 1 位遥测请求 + 4 位 CRC。
  *         CRC 是把前 12 位按半字节（4 位一组）全部异或起来。
- *         遥测请求位本工程固定为 0（没有接收通道，发了也没人回）。
+ *         遥测请求位固定为 0（本驱动没有遥测接收通道）。
  */
 static uint16_t BSP_DShot_BuildPacket(uint16_t value)
 {
@@ -118,12 +111,12 @@ static uint16_t BSP_DShot_BuildPacket(uint16_t value)
     }
 
     packet = (uint16_t)(value << 1);   /* bit0 = 遥测请求，恒 0 */
-    data   = packet;
+    data   = packet;  /**< CRC 计算用的半字节数据 */
 
     for (uint8_t i = 0U; i < 3U; i++)
     {
         crc  ^= (uint16_t)(data & 0x000FU);
-        data >>= 4;
+        data >>= 4;  /**< CRC 计算用的半字节数据 */
     }
     crc &= 0x000FU;
 
@@ -138,7 +131,7 @@ static void BSP_DShot_FillDmaBuf(uint16_t *buf, uint16_t value)
     for (uint8_t i = 0U; i < BSP_DSHOT_FRAME_BITS; i++)
     {
         buf[i] = (packet & 0x8000U) ? BSP_DSHOT_BIT_1 : BSP_DSHOT_BIT_0;
-        packet = (uint16_t)(packet << 1);
+        packet = (uint16_t)(packet << 1);  /**< 待发送的 16 位 DShot 帧 */
     }
     buf[16] = 0U;
     buf[17] = 0U;
@@ -204,7 +197,7 @@ void BSP_DShot_Init(BSP_DShotRate_e rate)
     uint32_t carrier;
 
     memset(BSP_DShot_LpfPrev,  0, sizeof(BSP_DShot_LpfPrev));
-    BSP_DShot_RateDowngraded = 0U;
+    BSP_DShot_RateDowngraded = 0U;  /**< 速率降级标志（1=已降级） */
 
     /* ---- 1. 建立通道映射表 ---- */
     BSP_DShot_ChannelMap[BSP_PROP_LEFT_FRONT] = (BSP_DShot_Channel_t){
@@ -237,8 +230,8 @@ void BSP_DShot_Init(BSP_DShotRate_e rate)
        但 84/56 = 1.5（不是整数，TIM3 做不到）。这里检测并自动降级。 */
     if ((rate == BSP_DSHOT600) && ((BSP_DSHOT_CLK_TIM3 % carrier) != 0U))
     {
-        carrier = BSP_DSHOT_CARRIER_300;
-        BSP_DShot_RateDowngraded = 1U;
+        carrier = BSP_DSHOT_CARRIER_300;  /**< 当前目标载波频率（Hz） */
+        BSP_DShot_RateDowngraded = 1U;  /**< 速率降级标志（1=已降级） */
     }
 
     /* ---- 3. 重设预分频与自动重装值（两个定时器分别按自己的真实时钟算）---- */
