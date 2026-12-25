@@ -7,7 +7,14 @@
 
 #include "app_types.h"
 
-/** 初始化全局状态与内部互斥锁；在调度器启动前调用。 */
+/* 各任务最后一次有效发布的系统 tick。由对应任务更新，MoveTask 独立检查。 */
+typedef struct
+{
+    uint32_t imu, pressure, host, sbus, ano, control, command, move;
+} RovHealth_t;
+extern volatile RovHealth_t g_rov_health;
+
+/** 初始化全局状态；在调度器启动前调用。 */
 void App_RovInit(void);
 
 /** 取全局状态可写指针。调用方必须成对使用 App_RovLock/App_RovUnlock。 */

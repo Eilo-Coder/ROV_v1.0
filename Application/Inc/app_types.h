@@ -11,6 +11,15 @@
 
 /* ================= 位定义 ================= */
 
+/** @brief 仲裁后生效的控制源。 */
+typedef enum
+{
+    Control_Src_None = 0,   /**< 全部离线，输出清零 */
+    Control_Src_Sbus,       /**< SBUS 遥控器 */
+    Control_Src_Ano,        /**< ANO 遥控 */
+    Control_Src_Host,       /**< 上位机（MiniPC / 鲁班猫） */
+} Control_Source_e;
+
 /** 控制模式位（RovControl_t.Mode），可按位组合。 */
 typedef enum
 {
@@ -63,9 +72,9 @@ typedef enum
 /** IMU 姿态快照 —— 队列 Item Size 16。 */
 typedef struct
 {
-    float roll;   /**< 横滚角（度） */
-    float pitch;  /**< 俯仰角（度） */
-    float yaw;    /**< 航向角（度），范围 (-180, 180] */
+    float roll;   /**< 横滚（rad） */
+    float pitch;  /**< 俯仰（rad） */
+    float yaw;    /**< 航向（rad） */
     float temp;   /**< IMU 温度（摄氏度） */
 } ImuMsg_t;
 
@@ -93,13 +102,14 @@ typedef struct
     uint16_t Mode;        /**< 控制模式位组合，见 ModeType_e */
     int16_t  SpeedX;      /**< 横向平移速度指令，正 = 右 */
     int16_t  SpeedY;      /**< 前后速度指令，正 = 前进 */
-    int16_t  SpeedZ;      /**< 垂向速度指令，正 = 上升 */
+    int16_t  SpeedZ;      /**< 垂向推力指令，正 = 下潜 */
     int16_t  PositionX;   /**< 横向位置目标（保留字段） */
     int16_t  PositionY;   /**< 纵向位置目标（保留字段） */
     float    PositionZ;   /**< 定深目标（m） */
     int16_t  SpeedRoll;   /**< 横滚角速度指令（保留字段） */
     int16_t  SpeedPitch;  /**< 俯仰角速度指令（保留字段） */
-    int16_t  SpeedYaw;    /**< 偏航角速度指令，正 = 右转 */
+    int16_t  SpeedYaw;    /**< 偏航指令，上位机右转对应负值 */
+    uint8_t  DepthInvalid; /**< 发布定深请求时反馈不可用。复用对齐空隙，队列仍为 52 字节 */
     float    AngleRoll;   /**< 横滚角目标（度） */
     float    AnglePitch;  /**< 俯仰角目标（度） */
     float    AngleYaw;    /**< 航向角目标（度） */
@@ -111,7 +121,8 @@ typedef struct
     int16_t  Servo5;      /**< 舵机 5 指令 */
     uint8_t  Led0;        /**< 灯光 0 亮度，0~100 */
     uint8_t  Led1;        /**< 灯光 1 亮度，0~100 */
-    uint8_t  Cycle;       /**< 控制周期计数（保留字段） */
+    uint8_t  Source;      /**< 0 无，1 SBUS，2 ANO，3 上位机 */
+    uint8_t  Neutral;     /**< 原始输入回中且关闭闭环，遥控器还需上锁 */
 } RovControl_t;
 
 /** 状态快照（供遥测/显示读取） —— 队列 Item Size 80。 */
@@ -119,9 +130,9 @@ typedef struct
 {
     uint16_t Mode;              /**< 当前控制模式位组合 */
     uint16_t Status;            /**< 系统状态位组合，见 StatusType_e */
-    float    SpeedX;            /**< 实际横向速度（m/s） */
-    float    SpeedY;            /**< 实际前后速度（m/s） */
-    float    SpeedZ;            /**< 实际垂向速度（m/s） */
+    float    SpeedX;            /**< 横向指令，无测速反馈 */
+    float    SpeedY;            /**< 前后指令，无测速反馈 */
+    float    SpeedZ;            /**< 手动 Z 指令，向下为正 */
     float    PositionX;         /**< 横向位置估计（保留字段） */
     float    PositionY;         /**< 纵向位置估计（保留字段） */
     float    PositionZ;         /**< 当前深度（m） */

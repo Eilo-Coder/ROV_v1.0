@@ -1,17 +1,18 @@
 /**
   * @file    host_task.c
-  * @brief   上位机（MiniPC，USART6）链路任务：周期收控制帧、每 100ms 发一帧遥测应答
+  * @brief   上位机（MiniPC，USART6）链路任务：周期收控制帧、默认每 50 ms 发一帧遥测应答
   * @note    入口函数 HostTaskFunction 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
   *          函数名必须与 .ioc 的 Entry Function 逐字一致（As external 约定）。
   *          本任务不含协议逻辑：解析/滤波/编码在 Components/Device/MiniPC.c，
   *          控制指令由 ControlTask_Function 直接调 MiniPC_GetCtrl() 取，不走队列。
   *
-  *          一个循环做两件事（顺序固定）：
+  *          一个循环依次执行（顺序固定）：
   *            1. MiniPC_Data_Check()      收字节、扫帧、解析、更新链路状态
   *            2. Host_SendAck()           每 MINIPC_ACK_PERIOD_MS 发一帧 0xD1
+  *            3. 发送待发的 ANO 遥测，忙时留在队列里
   */
 #include "host_task.h"
-#include "cmsis_os2.h"
+#include "app_period.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "app_config.h"
@@ -19,6 +20,9 @@
 #include "app_types.h"
 #include "app_rov.h"
 #include "MiniPC.h"
+#include "Bmi088.h"
+#include <math.h>
+#include "task.h"
 
 /* ---------------- 本任务的换算配置 ---------------- */
 
@@ -27,7 +31,6 @@
 
 /**
  * PressureMsg_t.temp（int32_t）的小数比例。
- * PressureTaskFunction 目前还是 TODO，落实时按它实际填的单位改这里：
  * 0.01f = 存的是 2350 表示 23.50℃。
  */
 #define HOST_PRESSURE_TEMP_SCALE    0.01f
@@ -36,42 +39,47 @@
 /* 1. 采：IMU / 压力队列 -> 遥测结构（真实单位）                                */
 /* -------------------------------------------------------------------------- */
 
-/**
- * @brief  从 IMU 队列和压力队列取最新快照，换算成协议要求的物理单位。
- * @note   取不到数据时保持上一次的值，首次为 0 —— 编码器对 0 是安全的，不会发出乱码。
- */
+volatile uint8_t g_dbg_depth_valid;
+volatile float g_dbg_depth_m;
+
+/* D1 没有在线标志。失效时清空深度和水温，绝不把过期深度当成新采样。 */
 static void Host_CollectTelemetry(MiniPC_Telemetry_t *tel)
 {
-    ImuMsg_t      imu = {0};
+    ImuMsg_t imu = {0};
     PressureMsg_t prs = {0};
+    RovStatus_t status = {0};
+    RovControl_t ctrl = {0};
+    (void)xQueuePeek(ImuMessageQueueHandle, &imu, 0);
+    (void)xQueuePeek(RovStatusQueueHandle, &status, 0);
+    (void)xQueuePeek(RovControlQueueHandle, &ctrl, 0);
+    taskENTER_CRITICAL();
+    bool online = xQueuePeek(PressureMessageQueueHandle, &prs, 0) &&
+                  (App_RovGetStatus() & PressureInit);
+    uint32_t stamp = g_rov_health.pressure;
+    for (unsigned i = 0; i < 3; ++i) tel->accel[i] = BMI088_Info.Accel[i];
+    taskEXIT_CRITICAL();
 
-    (void)xQueuePeek(ImuMessageQueueHandle,      &imu, 0);
-    (void)xQueuePeek(PressureMessageQueueHandle, &prs, 0);
-
-    /* 姿态：弧度 -> 度。-180~180 和 0~360 两种范围编码器都能吃（最多到 54000 < 65535） */
     tel->yaw_deg   = imu.yaw * HOST_RAD_TO_DEG;
     tel->pitch_deg = imu.pitch * HOST_RAD_TO_DEG;
     tel->roll_deg  = imu.roll * HOST_RAD_TO_DEG;
-
-    /* 深度：队列里已经是米，直接用；
-     * 温度：PressureMsg_t.temp 是整数，按 HOST_PRESSURE_TEMP_SCALE 还原成 ℃ */
-    tel->depth_m = prs.depth;
-    tel->temp_c  = ((float)prs.temp) * HOST_PRESSURE_TEMP_SCALE;
-
-    /* 运动状态位：按当前控制指令生成（失联时自动为 0） */
-    tel->motion = MiniPC_MotionBits(MiniPC_GetCtrl());
+    bool valid = online && prs.connect_sta && isfinite(prs.depth)
+                 && osKernelGetTickCount() - stamp < PRESSURE_STALE_MS;
+    tel->depth_m = valid ? prs.depth : 0.0f;
+    tel->temp_c = valid ? prs.temp * HOST_PRESSURE_TEMP_SCALE : 0.0f;
+    g_dbg_depth_m = tel->depth_m;
+    g_dbg_depth_valid = valid;
+    tel->voltage = status.Voltage;
+    tel->servo[0] = ctrl.Servo0;
+    tel->servo[1] = ctrl.Servo1;
+    tel->servo[2] = ctrl.Servo2;
+    tel->servo[3] = ctrl.Servo3;
+    tel->led[0] = ctrl.Led0;
+    tel->led[1] = ctrl.Led1;
+    tel->motion = ((status.Mode & RovStart) && ctrl.Source == Control_Src_Host)
+                  ? MiniPC_MotionBits(MiniPC_GetCtrl()) : 0U;
 }
 
-/* -------------------------------------------------------------------------- */
-/* 2. 发：每 MINIPC_ACK_PERIOD_MS 一帧 0xD1                                    */
-/* -------------------------------------------------------------------------- */
-
-/**
- * @brief  按 tick 计时的周期发送：距上一帧 >= MINIPC_ACK_PERIOD_MS 就发。
- * @note   用 osKernelGetTickCount() 而不是"每 N 次循环计一次"，这样以后把
- *         PERIOD_HOST_MS 从 50 改成 10，发送周期仍然是 100ms，不用动这里。
- *         用 (now - last) 的无符号减法，tick 溢出时也正确。
- */
+/* UART 正忙时，下一拍用新鲜数据重试。 */
 static void Host_SendAck(void)
 {
     static uint32_t           last_tick = 0U;
@@ -79,10 +87,9 @@ static void Host_SendAck(void)
     uint32_t now = osKernelGetTickCount();
 
     if ((now - last_tick) < MINIPC_ACK_PERIOD_MS) { return; }
-    last_tick = now;
 
     Host_CollectTelemetry(&tel);
-    (void)MiniPC_SendAck(&tel);   /* 失败只可能是串口忙，丢一帧不影响下一帧 */
+    if (MiniPC_SendAck(&tel)) { last_tick = now; }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -99,9 +106,16 @@ void HostTaskFunction(void *argument)
         /* ⚠️ 必须每周期无条件调用：失联判定靠"被调用了多少次"计时，
            只在收到帧时才调会让链路状态永远停在"在线"。 */
         (void)MiniPC_Data_Check();
+        g_rov_health.host = osKernelGetTickCount();
+        /* 单一发送者，优先 D1。串口忙则保留队首，下一次轮询重试。 */
         Host_SendAck();
+        AnoTxPacket_t pkt;
+        if (xQueuePeek(netAnoTxQueueHandle, &pkt, 0) == pdTRUE &&
+            MiniPC_SendRaw(pkt.data, pkt.len))
+        {
+            (void)xQueueReceive(netAnoTxQueueHandle, &pkt, 0);
+        }
 
-        tick += PERIOD_HOST_MS;
-        osDelayUntil(tick);
+        App_WaitNext(&tick, PERIOD_HOST_MS);
     }
 }

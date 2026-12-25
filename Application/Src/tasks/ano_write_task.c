@@ -6,7 +6,7 @@
   *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
   */
 #include "ano_write_task.h"
-#include "cmsis_os2.h"
+#include "app_period.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "app_config.h"
@@ -23,7 +23,6 @@ void AnoWriteTaskFunction(void *argument)
        参数写请求帧被 AnoDT_Parse 忽略，不会写入任何存储。 */
     for (;;)
     {
-        tick += PERIOD_ANO_MS;
-        osDelayUntil(tick);
+        App_WaitNext(&tick, PERIOD_ANO_MS);
     }
 }

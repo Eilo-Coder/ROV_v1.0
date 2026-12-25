@@ -11,7 +11,7 @@
   *            - 命令 → 脉宽的限幅、低通、零位映射由设备层 Servo.c 实现。
   */
 #include "servo_task.h"
-#include "cmsis_os2.h"
+#include "app_period.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "app_config.h"
@@ -46,7 +46,6 @@ void ServoTaskFunction(void *argument)
 
         Servo_Update(cmd);
 
-        tick += PERIOD_SERVO_MS;
-        osDelayUntil(tick);
+        App_WaitNext(&tick, PERIOD_SERVO_MS);
     }
 }

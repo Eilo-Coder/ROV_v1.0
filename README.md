@@ -24,11 +24,11 @@
 
 ## 主要特性
 
-- **三源控制仲裁**：SBUS 遥控器 > ANO 地面站 > 上位机（MiniPC）。高优先级源在线时直接接管，全部离线则清零输出并撤掉解锁位，物理遥控器始终能救回控制权。
-- **四轴闭环控制**：深度、俯仰、横滚、航向四个 PID；深度环额外提供二维模糊 PID（Mamdani 推理 + 重心法解模糊），可通过模式位切换。
-- **八推进器混控**：`WBROVTYPEXE` 布局混控矩阵，输出经电压补偿、近水面衰减、整机缩放后编码为 DShot 帧，由 TIM1/TIM3 + DMA 发送。
+- **三源控制仲裁**：SBUS 遥控器 > ANO 地面站 > 上位机（MiniPC）。切换控制源、故障恢复或超时后需要重新回中。详见[停更与推进器排查](docs/停更与推进器排查.md)。
+- **四轴闭环控制**：深度、俯仰、横滚、航向四个 PID；深度环额外提供二维模糊 PID（Mamdani 推理 + 重心法解模糊），默认使用普通 PID。模糊环通过 USE_FUZZY_DEPTH 编译开关选择，详见[运动控制实机验收](docs/运动控制实机验收.md)。
+- **八推进器混控**：`WBROVTYPEXE` 布局混控矩阵，输出经电压补偿、近水面衰减、分轴缩放和分组限幅后编码为 DShot 帧，由 TIM1/TIM3 + DMA 发送。
 - **姿态与深度解算**：BMI088 六轴采样（开机零偏校准 + 在线零偏跟踪 + 静止冻结 yaw），互补滤波输出 roll/pitch/yaw；MS5837 软件 I2C 采集深度与水温，带 PROM CRC4 校验。
-- **链路与遥测**：USART3 接 SBUS，USART6 与上位机共用并旁路 ANO 帧；周期回传 0xD1 遥测帧。
+- **链路与遥测**：USART3 接 SBUS，USART6 与上位机共用并旁路 ANO 帧；每 50 ms 向 GST 回传 42 字节的 0xD1 遥测帧。详见[定深与 GST 验收](docs/定深与GST验收.md)。
 - **状态指示**：四路灯语（系统 / 传感器 / 链路 / 电池），分时轮播保证任意时刻最多一盏灯在闪，正常态一律不闪。
 - **编译期数据契约**：全部跨任务消息结构体用 `_Static_assert` 锁定大小，与 CubeMX 队列 Item Size 逐一校验，改字段会立即编译报错。
 
@@ -117,15 +117,15 @@ ROV_v1.0/
 | --- | --- | ---: | ---: | ---: | --- |
 | ImuTask | `ImuTaskFunction` | 48 | 512 | 2 ms | BMI088 采样、零偏校准、姿态解算 |
 | PressureTask | `PressureTaskFunction` | 46 | 256 | 20 ms | MS5837 深度与温度采集 |
-| MoveTask | `MoveTaskFunction` | 51 | 1024 | 5 ms | 四轴 PID、八推混控、DShot 输出 |
+| MoveTask | `MoveTaskFunction` | 51 | 1024 | 5 ms 计算，1 ms 刷新 | 四轴 PID、八推混控、DShot 输出 |
 | ControlTask | `ControlTask_Function` | 31 | 2048 | 10 ms | 控制源仲裁，发布统一控制命令 |
 | RemoteTask | `RemoteTaskFunction` | 25 | 512 | 10 ms | SBUS 遥控解析 |
-| HostTask | `HostTaskFunction` | 41 | 2048 | 50 ms | 上位机链路，周期回传遥测 |
+| HostTask | `HostTaskFunction` | 41 | 2048 | 5 ms | 上位机链路，周期回传遥测 |
 | ServoTask | `ServoTaskFunction` | 20 | 512 | 20 ms | 六路舵机输出 |
 | LedTask | `LedTaskFunction` | 9 | 128 | 25 ms | 四路状态灯 |
 | LedOutTask | `LedOutTaskFunction` | 27 | 128 | 10 ms | 探照灯 PWM |
-| AnoReceiveTask | `AnoReceiveTaskFunction` | 41 | 1024 | 1 ms | ANO 遥控帧接收 |
-| AnoWriteTask | `AnoWriteTaskFunction` | 29 | 256 | 1 ms | ANO 参数写入（当前空转） |
+| AnoReceiveTask | `AnoReceiveTaskFunction` | 41 | 1024 | 5 ms | ANO 遥控帧接收 |
+| AnoWriteTask | `AnoWriteTaskFunction` | 29 | 256 | 5 ms | ANO 参数写入（当前空转） |
 | AnoSendTask | `AnoSendTaskFunction` | 8 | 1024 | 100 ms | ANO 遥测组帧发送 |
 | StartNetSendTask | `StartNetSendTaskFunction` | 26 | 512 | 5 ms | W5500 收发调度 |
 
@@ -214,10 +214,10 @@ FLASH:   102804 B /   1 MB   ( 9.80%)
 | --- | --- | --- |
 | SBUS 遥控 | USART3，DMA + IDLE | 16 通道，原始值 0~2047 |
 | ANO 地面站 | USART6 旁路 | 接收 0x40 遥控 / 0xE0 命令，发送 0x03 姿态 / 0x05 深度 |
-| 上位机 MiniPC | USART6，DMA + IDLE | 下行 0xC1 控制帧，上行 0xD1 遥测帧，周期 100 ms |
+| 上位机 MiniPC | USART6，DMA + IDLE | 下行 0xC1 控制帧，上行 0xD1 遥测帧，默认 42 字节、周期 50 ms |
 | W5500 | SPI2 | 网络收发队列已接入，收发调度由 `net_send_task.c` 承担 |
 
-协议编解码在 `Components/Device/`（纯函数，不碰队列和 RTOS），任务层只负责取字节、投队列和发帧。
+协议编解码在 `Components/Device/`（按系统 tick 检测指令新鲜度），任务层只负责取字节、投队列和发帧。
 
 ---
 
@@ -230,9 +230,9 @@ FLASH:   102804 B /   1 MB   ( 9.80%)
 
 ## 注意事项
 
-- **首次上电务必断开推进器**或固定机体，逐路低推力验证方向与量程。`THRUSTER_OUTPUT_SCALE` 默认 0.30，是推力保险；确认无误后再上调。
+- **首次测试先断开推进器动力电源**，检查八路波形和停机保护。上位机手动轴默认比例为 1.20，闭环及其他控制源为 0.40，每路限制在 ±600。见[运动控制实机验收](docs/运动控制实机验收.md)。
 - **IMU 校准期间不要移动机器**。校准失败时 `BMI088_Info.Offsets_Init` 保持 `false`，上层可据此判断数据可信度。
 - **PID 参数按角度制标定**。修改角度单位或传感器量程前必须重新整定。
-- 深度为「相对水面」值，水面基准在空气中首次测量时锁定；若上电时传感器已浸水，需要重新标定零点。
+- 深度为「相对水面」值，默认用水面稳定样本设零。水下复位时可能丢失零点，可提前配置实测水面绝对压力。
 - 当前 `AnoWriteTask` 为空转，参数在线修改与掉电保存不在实现范围内；`net_send_task.c`、`host_task.c`、`led_task.c` 仍有 TODO 项。
 - 本项目暂未指定开源许可证。

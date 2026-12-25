@@ -22,7 +22,7 @@ void BSP_CAN_Init(void)
 
     (void)HAL_CAN_ConfigFilter(&hcan1, &filter);
     (void)HAL_CAN_Start(&hcan1);
-    (void)HAL_CAN_ActivateNotification(&hcan1, CAN_IT_RX_FIFO0_MSG_PENDING);
+    /* BSP_CAN_Receive 轮询 FIFO0。未注册取帧回调时开启 pending 中断会反复进中断。 */
 }
 
 int8_t BSP_CAN_Send(uint32_t id, const uint8_t *data, uint8_t len)

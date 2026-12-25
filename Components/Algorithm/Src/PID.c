@@ -48,6 +48,27 @@ void PID_Init(PID_Info_TypeDef *PID, PID_Type_e Type, float Param[PID_PARAMETER_
   */
 float PID_Calculate(PID_Info_TypeDef *PID, float Target, float Measure)
 {
+    return PID_CalculateSample(PID, Target, Measure, 1.0f, false);
+}
+
+static float PID_WrapDelta(float deg)
+{
+    if (deg > 180.0f) deg -= 360.0f;
+    if (deg <= -180.0f) deg += 360.0f;
+    return deg;
+}
+
+float PID_CalculateSample(PID_Info_TypeDef *PID, float Target, float Measure,
+                          float periods, bool wrap_deg)
+{
+    if (!isfinite(Target) || !isfinite(Measure) || !isfinite(periods) || periods <= 0.0f)
+    {
+        PID->PID_Calc_Clear(PID);
+        PID->ERRORHandler.Status = PID_CALC_NANINF;
+        return 0.0f;
+    }
+    float delta = PID->HasHistory ? PID->Measure - Measure : 0.0f;
+    if (wrap_deg) delta = PID_WrapDelta(delta);
     /* 检查错误状态 */
     PID_ErrorHandle(PID);
     if (PID->ERRORHandler.Status != PID_ERROR_NONE)
@@ -63,28 +84,42 @@ float PID_Calculate(PID_Info_TypeDef *PID, float Target, float Measure)
     PID->Err[2] = PID->Err[1];
     PID->Err[1] = PID->Err[0];
     PID->Err[0] = PID->Target - PID->Measure;
+    if (wrap_deg) PID->Err[0] = PID_WrapDelta(PID->Err[0]);
+
+    if (!PID->HasHistory)
+    {
+        PID->Err[1] = PID->Err[2] = PID->Err[0];
+        PID->HasHistory = true;
+    }
+    if (PID->Type == PID_POSITION && fabsf(PID->Err[0]) < PID->Param.Deadband)
+    {
+        PID->PID_Calc_Clear(PID);
+        return 0.0f;
+    }
 
     /* 死区判断：误差绝对值小于 Deadband 时跳过计算 */
     if (fabsf(PID->Err[0]) >= PID->Param.Deadband)
     {
         if (PID->Type == PID_POSITION)
         {
-            /* 位置式 PID */
-            if (PID->Param.KI != 0)
-                PID->Integral += PID->Err[0];
-            else
-                PID->Integral = 0;
-
-            VAL_LIMIT(PID->Integral, -PID->Param.LimitIntegral, PID->Param.LimitIntegral);
-
+            /* 增益以 5 ms 为基准，按实际采样间隔归一化。 */
+            float integral = PID->Param.KI == 0.0f ? 0.0f :
+                             PID->Integral + PID->Err[0] * periods;
+            VAL_LIMIT(integral, -PID->Param.LimitIntegral, PID->Param.LimitIntegral);
             PID->Pout = PID->Param.KP * PID->Err[0];
-            PID->Iout = PID->Param.KI * PID->Integral;
-            PID->Dout = PID->Param.KD * (PID->Err[0] - PID->Err[1]);
+            PID->Dout = PID->Param.KD * delta / periods;
 
             /* D 项一阶低通滤波（抑制高频噪声） */
             if (PID->Param.Alpha > 0.0f && PID->Param.Alpha < 1.0f)
                 PID->Dout = LowPassFilter1p_Update(&PID->Dout_LPF, PID->Dout);
 
+            /* 输出打满时禁止继续同向积分，反向可立即退出饱和。 */
+            float candidate = PID->Pout + PID->Dout + PID->Param.KI * integral;
+            float change = PID->Param.KI * (integral - PID->Integral);
+            if (!((candidate > PID->Param.LimitOutput && change > 0.0f) ||
+                  (candidate < -PID->Param.LimitOutput && change < 0.0f)))
+                PID->Integral = integral;
+            PID->Iout = PID->Param.KI * PID->Integral;
             PID->Output = PID->Pout + PID->Iout + PID->Dout;
             VAL_LIMIT(PID->Output, -PID->Param.LimitOutput, PID->Param.LimitOutput);
         }
@@ -103,6 +138,12 @@ float PID_Calculate(PID_Info_TypeDef *PID, float Target, float Measure)
         }
     }
 
+    if (!isfinite(PID->Output))
+    {
+        PID->PID_Calc_Clear(PID);
+        PID->ERRORHandler.Status = PID_CALC_NANINF;
+        return 0.0f;
+    }
     return PID->Output;
 }
 
@@ -141,6 +182,9 @@ static PID_Status_e PID_Param_Init(PID_Info_TypeDef *PID, float Param[PID_PARAME
   */
 static void PID_Calc_Clear(PID_Info_TypeDef *PID)
 {
+    PID->HasHistory = false;
+    PID->Target = PID->Measure = 0.0f;
+    PID->Dout_LPF.Initialized = false;
     memset(PID->Err, 0, sizeof(PID->Err));
     PID->Integral = 0;
     PID->Pout     = 0;

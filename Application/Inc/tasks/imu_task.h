@@ -5,9 +5,14 @@
 #ifndef IMU_TASK_H
 #define IMU_TASK_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/** @brief 调试镜像：0=BMI088 未初始化成功（系统仍运行，只是不做 SPI 轮询），1=在线。 */
+extern volatile uint8_t g_dbg_imu_sensor_ok;
 
 /**
   * @brief  BMI088 六轴采样 + AHRS 姿态解算

@@ -29,6 +29,9 @@ typedef enum
     Move_Block_NotArmed     = 1,   /**< 电调还没预热完 */
     Move_Block_ImuNotReady  = 2,   /**< IMU 未校准，姿态不可信 */
     Move_Block_NotStarted   = 4,   /**< Mode 里没有 RovStart（上位机/遥控器没解锁） */
+    Move_Block_Stale        = 8,   /**< 仲裁任务或运动帧停更 */
+    Move_Block_Neutral      = 32,  /**< 等待当前控制源回中 */
+    Move_Block_OutputFault  = 64,  /**< DShot 初始化或 DMA 故障 */
     Move_Block_DepthInvalid = 16,  /**< 开了定深但深度数据无效 */
 } Move_SafetyBit_e;
 

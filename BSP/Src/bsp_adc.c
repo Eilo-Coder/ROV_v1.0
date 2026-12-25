@@ -12,7 +12,11 @@ void BSP_ADC_Init(void)
 {
     /* 本版本 F4 HAL 已把 ADC 自校准内置在 HAL_ADC_Init()/使能流程中，
        没有独立的 HAL_ADCEx_Calibration_Start（那是 F1/F3/H7 的接口），故直接启动。 */
-    (void)HAL_ADC_Start_DMA(&hadc1, (uint32_t *)s_adc_dma, BSP_ADC_CH_COUNT);
+    /* 只轮询循环缓冲，不需要每 3/4 次转换都进一次中断。保留 DMA 错误中断。 */
+    if (HAL_ADC_Start_DMA(&hadc1, (uint32_t *)s_adc_dma, BSP_ADC_CH_COUNT) == HAL_OK)
+    {
+        __HAL_DMA_DISABLE_IT(hadc1.DMA_Handle, DMA_IT_HT | DMA_IT_TC);
+    }
 }
 
 uint16_t BSP_ADC_Raw(uint8_t idx)

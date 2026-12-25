@@ -20,7 +20,7 @@
   *          ┌──────────────── DShot 帧格式 ────────────────
   *          16 位 = 11 位油门 + 1 位遥测请求 + 4 位 CRC（按半字节异或）。
   *          每个位用定时器比较值表示：bit0 高电平占 1/3 周期，bit1 占 2/3 周期
-  *          （30/60/90）。
+  *          （30/60/90，ARR=90 → 位周期 91 个计数，与 2603 固件一致）。
   *          帧后补 2 个 0 比较值作为复位间隔，所以 DMA 缓冲长度是 18。
   *
   * @warning 首次上电务必**断开推进器**或把机体固定住，逐一单路低推力验证方向和量程。
@@ -36,7 +36,7 @@
 #define BSP_DSHOT_MOTOR_COUNT        8U  /**< 推进器路数 */
 
 /** DShot 有效油门编码范围（11 位油门）。 */
-#define BSP_DSHOT_MIN_THROTTLE       48U     /**< 最小有效油门，低于此值电调不认 */
+#define BSP_DSHOT_MIN_THROTTLE       48U     /**< 有效油门起点，0 为停机 */
 #define BSP_DSHOT_MAX_THROTTLE       2047U   /**< 最大油门 */
 
 /** 推力指令的满量程（BSP_DShot_Write 的输入范围 ±999）。 */
@@ -71,9 +71,9 @@ typedef enum
  */
 typedef enum
 {
-    BSP_DSHOT150 = 0,   /**< 155.6 kHz，载波 14 MHz */
-    BSP_DSHOT300,       /**< 311.1 kHz，载波 28 MHz（推荐） */
-    BSP_DSHOT600,       /**< 622.2 kHz，载波 56 MHz（本板 TIM3 做不到，会降级） */
+    BSP_DSHOT150 = 0,   /**< 载波 14 MHz（与 2603 实际载波一致） */
+    BSP_DSHOT300,       /**< 载波 28 MHz（推荐） */
+    BSP_DSHOT600,       /**< 载波 56 MHz（本板 TIM3 做不到，会降级） */
 } BSP_DShotRate_e;
 
 /* ========================== 可调参数 ========================== */
@@ -106,7 +106,7 @@ typedef enum
 #define BSP_DSHOT_LPF_NEW_WEIGHT          0.2f  /**< 推力低通新值权重 */
 
 /** 低于此绝对值的输出直接清零，避免低推力区电机嗡嗡响（0 = 关闭）。 */
-#define BSP_DSHOT_ZERO_SNAP               1.0f  /**< 推力零值吸附阈值 */
+#define BSP_DSHOT_ZERO_SNAP               0.5f  /**< 推力零值吸附阈值 */
 
 /* ========================== 运行状态 ========================== */
 
@@ -118,32 +118,22 @@ typedef enum
  */
 extern uint8_t BSP_DShot_RateDowngraded;   /**< 1 = 请求的速率无法精确产生，已自动降级 */
 
-/* ========================== 接口函数 ========================== */
+/** 最近提交给 DMA 的八路编码，非实测转速。 */
+extern uint16_t g_dbg_dshot_last[BSP_DSHOT_MOTOR_COUNT];
+extern volatile uint32_t g_dbg_dshot_send_count;
+extern volatile uint32_t g_dbg_dshot_done_count;
+extern volatile uint32_t g_dbg_dshot_skip_count;
+extern volatile uint32_t g_dbg_dshot_fault;
 
-/**
- * @brief  初始化八路 DShot 输出。
- * @param  rate 目标 DShot 速率，见 BSP_DShotRate_e
- * @note   调用后**不会**立刻输出油门，只是把定时器预分频/自动重装值按目标速率重设、
- *         启动八路 PWM、注册 DMA 完成回调。首次发送要靠 BSP_DShot_Write()。
- * @note   电调上电需要先连续收到一段"零油门"帧才会解锁，这一段由上层任务负责
- *         （见 move_task.c 的预热逻辑），本函数不阻塞。
- */
+/* 仅 MoveTask 调用。TIM13 保持关闭。 */
 void BSP_DShot_Init(BSP_DShotRate_e rate);
-
-/**
- * @brief  把八路推力指令编码并发送一帧 DShot。
- * @param  thrust 八路推力指令，范围 ±999；**函数会就地修改这个数组**
- *                （依次施加方向系数、整机符号、低通滤波、限幅）。
- * @note   内部把推力映射为 DShot 油门：非负 -> 48 + v（48~1047），
- *         负 -> 1048 - v（1048~2047）。0 恒落在 48（最小有效油门），
- *         不会落到电调不认的 0 编码。
- */
-void BSP_DShot_Write(int16_t thrust[BSP_DSHOT_MOTOR_COUNT]);
-
-/**
- * @brief  全部推进器停转（发最小油门 48），但**持续发送**保持电调不解锁。
- * @note   直接清空低通历史值，避免停转后残留的滤波尾巴让电机慢慢转。
- */
 void BSP_DShot_StopAll(void);
+/* 仅在本次控制周期内刷新已提交的帧，不推进低通。 */
+void BSP_DShot_Refresh(void);
+/* 浮点请求保留到编码前，applied 返回实际量化后的有符号指令。 */
+void BSP_DShot_WriteFloat(const float request[BSP_DSHOT_MOTOR_COUNT],
+                          int16_t applied[BSP_DSHOT_MOTOR_COUNT]);
+/* 就地写回施加方向和低通后的推力。双向电调的两个区间沿用原工程定义。 */
+void BSP_DShot_Write(int16_t thrust[BSP_DSHOT_MOTOR_COUNT]);
 
 #endif /* BSP_DSHOT_H */

@@ -10,8 +10,8 @@
   *          深度输出单位为米（定深阈值 0.5~8.0 m 依赖此单位），
   *          温度输出为 0.01℃ 整数（host_task 按 HOST_PRESSURE_TEMP_SCALE=0.01 还原）。
   *
-  *          ⚠️ 深度是"相对水面"值：水面基准在水面首次测量时锁定。
-  *             上电时若传感器已浸水，深度零点会偏，需在空气中重新上电标定。
+  *          ⚠️ 深度是"相对水面"值：默认在水面连续稳定测量后锁定，也可配置固定水面压力。
+  *             自动模式无法识别全部浅水复位，须在水面上电标定。
   ******************************************************************************
   */
 #ifndef DEVICE_MS5837_H
@@ -51,12 +51,20 @@ typedef struct
  */
 bool MS5837_Init(void);
 
+/* 水面尚未标定不应触发 I2C 故障重置。 */
+typedef enum {
+    MS5837_IO_ERROR,
+    MS5837_WAIT_SURFACE,
+    MS5837_DEPTH_READY
+} MS5837_Result_t;
+MS5837_Result_t MS5837_Poll(MS5837_Data_t *data);
+
 /**
  * @brief 读一次 D1(压力)/D2(温度)，补偿后输出深度与温度。
  * @param[out] data 调用方提供的有效结构
  * @retval true  = 本帧数据有效
- * @retval false = I2C 通信失败或数据超范围，调用方应保留上一次有效值
- * @note   两个 ADC 转换各需约 8.2 ms（OSR=4096），本函数阻塞等待，任务周期需 >= 20 ms。
+ * @retval false = 读数异常或尚未标定，禁止沿用上次深度做闭环
+ * @note   两次 ADC 转换各等待 5 个系统节拍，期间让出 CPU。
  */
 bool MS5837_Read(MS5837_Data_t *data);
 

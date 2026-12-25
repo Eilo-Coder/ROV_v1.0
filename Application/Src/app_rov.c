@@ -4,38 +4,23 @@
   */
 #include "app_rov.h"
 #include "app_queues.h"
-#include "cmsis_os2.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include <string.h>
 
 static RovStatus_t s_rov_status;
-static osMutexId_t s_rov_mutex;
+volatile RovHealth_t g_rov_health;
 
 void App_RovInit(void)
 {
     memset(&s_rov_status, 0, sizeof(s_rov_status));
     s_rov_status.Warning = Rovinit;
 
-    if (s_rov_mutex == NULL)
-    {
-        s_rov_mutex = osMutexNew(NULL);
-    }
 }
 
-void App_RovLock(void)
-{
-    if (s_rov_mutex != NULL)
-    {
-        (void)osMutexAcquire(s_rov_mutex, 10U);
-    }
-}
-
-void App_RovUnlock(void)
-{
-    if (s_rov_mutex != NULL)
-    {
-        (void)osMutexRelease(s_rov_mutex);
-    }
-}
+/* 仅保护几个状态字的读改写，临界区内不调用可能阻塞的 API。 */
+void App_RovLock(void) { taskENTER_CRITICAL(); }
+void App_RovUnlock(void) { taskEXIT_CRITICAL(); }
 
 RovStatus_t *App_RovGet(void)
 {
@@ -44,7 +29,10 @@ RovStatus_t *App_RovGet(void)
 
 uint16_t App_RovGetStatus(void)
 {
-    return s_rov_status.Status;
+    App_RovLock();
+    uint16_t result = s_rov_status.Status;
+    App_RovUnlock();
+    return result;
 }
 
 void App_RovSetStatus(uint16_t status)

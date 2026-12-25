@@ -123,11 +123,13 @@ extern BMI088_Info_Typedef BMI088_Info;
 /* Exported functions prototypes ---------------------------------------------*/
 
 /**
-  * @brief 初始化 BMI088（加速度计 + 陀螺仪）
-  * @note  循环重试直到成功；**不包含零偏校准**，校准由 BMI088_CalibrateGyro() 单独做，
-  *        因为校准需要任务上下文（要用 osDelay 让出 CPU，不能在初始化阶段死等）。
+  * @brief 初始化 BMI088（加速度计 + 陀螺仪），单次尝试
+  * @retval BMI088_NO_ERROR(0) 成功；其他值为错误码（BMI088_Status_e）
+  * @note  只尝试一次、不循环重试：失败时调用方应 osDelay 后重试，不能忙等，
+  *        否则高优先级 ImuTask 会饿死其它任务。**不包含零偏校准**，校准由
+  *        BMI088_CalibrateGyro() 单独做（需要任务上下文用 osDelay 让出 CPU）。
   */
-void BMI088_Init(void);
+uint8_t BMI088_Init(void);
 
 /**
   * @brief  陀螺仪零偏校准（开机自动采集 + 静止检测）
@@ -144,7 +146,7 @@ uint8_t BMI088_CalibrateGyro(uint8_t max_retry);
   * @note  内部用芯片 ID 校验 SPI 通信；校验失败时**不覆盖上一次的有效数据**，
   *        调用方可通过 BMI088_Info.Offsets_Init 与返回值判断数据是否新鲜。
   */
-void BMI088_Info_Update(BMI088_Info_Typedef *BMI088_Info);
+uint8_t BMI088_Info_Update(BMI088_Info_Typedef *BMI088_Info);
 
 #ifdef __cplusplus
 }

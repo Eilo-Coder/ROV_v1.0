@@ -8,7 +8,7 @@
   *              （失联时必须把 0 写入队列，否则上位机无法重新接管控制权）
   */
 #include "ano_receive_task.h"
-#include "cmsis_os2.h"
+#include "app_period.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "app_config.h"
@@ -19,14 +19,12 @@
 #include "AnoDT.h"
 #include <string.h>
 
-/** ANO 遥控失联判定：超过此毫秒数没收到遥控帧就把 Connect 清 0。 */
-#define ANO_LINK_TIMEOUT_MS     500U
+#include "task.h"
 
-/* 钩子（HostTaskFunction 上下文）写入，本任务读取。用序号判断新帧，避免加锁。 */
+_Static_assert(sizeof(AnoDtRemote_t) == sizeof(AnoRemoteMsg_t), "ANO queue layout");
 static AnoDtRemote_t s_pending;
-static volatile uint16_t s_seq;
-static AnoRemoteMsg_t s_published;
-static uint16_t s_seen_seq;
+static uint32_t s_rx_tick;
+static bool s_have_axes;
 
 /**
  * @brief MiniPC 扫描器发现 0xAA 帧时调用的旁路解析钩子。
@@ -34,7 +32,6 @@ static uint16_t s_seen_seq;
  */
 static uint16_t AnoRx_Hook(const uint8_t *buf, uint16_t avail)
 {
-    AnoDtRemote_t parsed;
     uint16_t plen;
     uint16_t frame_len;
 
@@ -44,13 +41,39 @@ static uint16_t AnoRx_Hook(const uint8_t *buf, uint16_t avail)
     /* 先算整帧长度，确认字节数足够再解析 */
     plen = (uint16_t)buf[4] | ((uint16_t)buf[5] << 8);
     frame_len = (uint16_t)(8U + plen);
-    if ((frame_len < 8U) || (frame_len > ANO_FRAME_MAX) || (avail < frame_len)) { return 0U; }
 
+    /* 长度字节本身不合理（噪声）→ 当作不是本协议的帧，让扫描器跳 1 字节继续找 */
+    if ((frame_len < 8U) || (frame_len > ANO_FRAME_MAX)) { return 0U; }
+
+    /* 帧头对得上但字节还没到齐 → 必须回 MINIPC_ALT_NEED_MORE，
+       让扫描器保留尾巴等下一次拼接。返回 0 会把 0xAA 帧头当噪声吃掉，这一帧就丢了。 */
+    if (avail < frame_len) { return MINIPC_ALT_NEED_MORE; }
+
+    /* 0x40 只更新轴，0xE0 只更新开关。命令不能单独解锁或给旧轴续期。 */
+    uint32_t now = osKernelGetTickCount();
+    taskENTER_CRITICAL();
+    if (s_have_axes && now - s_rx_tick >= SOURCE_STALE_MS)
+    {
+        s_have_axes = false;
+        memset(&s_pending, 0, sizeof(s_pending));
+    }
+    AnoDtRemote_t parsed = s_pending;
+    taskEXIT_CRITICAL();
     if (!AnoDT_Parse(buf, frame_len, &parsed)) { return 0U; }
-
-    /* 只更新待发布缓冲 + 序号；队列投递交给本任务，保持单一写入者 */
-    s_pending = parsed;
-    s_seq++;
+    taskENTER_CRITICAL();
+    if (buf[3] == ANO_FRAME_ID_REMOTE)
+    {
+        if (!s_have_axes) { parsed.lock = 0U; }
+        s_have_axes = true;
+        s_rx_tick = now;
+        s_pending = parsed;
+    }
+    else if (s_have_axes)
+    {
+        s_pending.lock = parsed.lock;
+        s_pending.clear = parsed.clear;
+    }
+    taskEXIT_CRITICAL();
     return frame_len;
 }
 
@@ -58,42 +81,23 @@ void AnoReceiveTaskFunction(void *argument)
 {
     (void)argument;
     uint32_t tick = osKernelGetTickCount();
-    uint16_t lost_ms = ANO_LINK_TIMEOUT_MS;   /* 开机先当失联 */
-
-    /* 注册旁路钩子：让共用 USART6 上的 ANO 帧被识别出来 */
     MiniPC_SetAltHook(AnoRx_Hook);
-
-    memset(&s_pending, 0, sizeof(s_pending));
-    memset(&s_published, 0, sizeof(s_published));
-    s_published.Connect = 0;
-    (void)xQueueOverwrite(AnoRemoteRxQueueHandle, &s_published);
-
+    AnoRemoteMsg_t msg = {0};
     for (;;)
     {
-        if (s_seq != s_seen_seq)
+        taskENTER_CRITICAL();
+        if (s_have_axes && osKernelGetTickCount() - s_rx_tick >= SOURCE_STALE_MS)
         {
-            /* 收到新帧：两个结构布局一一对应，用 memcpy 保证字段一致 */
-            memcpy(&s_published, &s_pending, sizeof(s_published));
-            s_published.Connect = 1;
-            s_seen_seq = s_seq;
-            lost_ms = 0U;
-            App_RovSetStatus(RemoteConnect);
-            (void)xQueueOverwrite(AnoRemoteRxQueueHandle, &s_published);
+            s_have_axes = false;
+            memset(&s_pending, 0, sizeof(s_pending));
         }
-        else if (lost_ms < ANO_LINK_TIMEOUT_MS)
-        {
-            lost_ms++;
-            if (lost_ms >= ANO_LINK_TIMEOUT_MS)
-            {
-                /* 失联：必须把 Connect 清 0 刷进队列，否则会永久霸占控制权 */
-                s_published.Connect = 0;
-                s_published.lock = 0;
-                App_RovResetStatus(RemoteConnect);
-                (void)xQueueOverwrite(AnoRemoteRxQueueHandle, &s_published);
-            }
-        }
-
-        tick += PERIOD_ANO_MS;
-        osDelayUntil(tick);
+        memcpy(&msg, &s_pending, sizeof(msg));
+        msg.Connect = s_have_axes;
+        g_rov_health.ano = s_rx_tick;
+        taskEXIT_CRITICAL();
+        if (msg.Connect) { App_RovSetStatus(RemoteConnect); }
+        else             { App_RovResetStatus(RemoteConnect); }
+        (void)xQueueOverwrite(AnoRemoteRxQueueHandle, &msg);
+        App_WaitNext(&tick, PERIOD_ANO_MS);
     }
 }

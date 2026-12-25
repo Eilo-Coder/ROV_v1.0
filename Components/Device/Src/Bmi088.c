@@ -22,6 +22,7 @@
 
 static BMI088_Status_e BMI088_Accel_Init(void);
 static BMI088_Status_e BMI088_Gyro_Init(void);
+static void BMI088_InitDelay_ms(uint32_t ms);
 static void BMI088_Accel_Write_Single_Reg(uint8_t reg, uint8_t data);
 static void BMI088_Accel_Read_Single_Reg(uint8_t reg, uint8_t *data);
 static void BMI088_Accel_Read_Multi_Reg(uint8_t reg, uint8_t *data, uint8_t len);
@@ -108,26 +109,18 @@ static uint8_t Gyro_Register_ConfigurationData_ErrorStatus[BMI088_WRITE_GYRO_REG
 /* Public functions ----------------------------------------------------------*/
 
 /**
-  * @brief  BMI088 初始化（加速度计 + 陀螺仪）
-  * @note   循环初始化直到成功。
-  *         **不再在这里做零偏校准**——校准要采几千个样本并用 osDelay 让出 CPU，
-  *         放在初始化阶段会长时间独占总线、饿死其它任务。改由调用方在任务里
-  *         调 BMI088_CalibrateGyro()。
-  *         校准前 Offsets_Gyro_* 保持 0，BMI088_Info_Update() 仍可正常读数，
-  *         只是陀螺仪数据会带一个未修正的固定偏差。
+  * @brief  BMI088 初始化（加速度计 + 陀螺仪），单次尝试
+  * @note   与 2603 参考固件一致：只尝试一次并返回错误码，绝不在驱动内死等重试。
+  *         这样 SPI/传感器异常时 ImuTask 能 osDelay 让出 CPU，不会饿死其它任务；
+  *         有界重试由 ImuTaskFunction 完成。
+  *         **不在这里做零偏校准**——校准要采几千个样本并用 osDelay 让出 CPU。
+  *         低通滤波器先初始化，保证传感器不在线时 BMI088_Info_Update() 也不会
+  *         操作未初始化的滤波状态。
   */
-void BMI088_Init(void)
+uint8_t BMI088_Init(void)
 {
-    BMI088_Status_e status = BMI088_NO_ERROR;
+    BMI088_Status_e status;
     uint8_t i;
-
-    do
-    {
-        status  = BMI088_Accel_Init();
-        status |= BMI088_Gyro_Init();
-        DWT_Delay_ms(2);
-    }
-    while (status != BMI088_NO_ERROR);
 
     /* 初始化三轴低通滤波器。Initialized 由 LowPassFilter1p_Init 之外首次 Update 置位，
        所以这里只需设好系数——第一次读数时滤波器会用输入值初始化输出，不会从 0 起步。 */
@@ -139,17 +132,22 @@ void BMI088_Init(void)
         BMI088_Accel_LPF[i].Initialized = false;
         LowPassFilter1p_Init(&BMI088_Accel_LPF[i], IMU_ACCEL_LPF_ALPHA);
     }
+
+    status  = BMI088_Accel_Init();
+    status |= BMI088_Gyro_Init();
+
+    return (uint8_t)status;
 }
 
 /**
   * @brief  更新 BMI088 数据（加速度 + 温度 + 陀螺仪）
   * @param  BMI088_Info: 数据输出结构体
-  * @retval 无
+  * @retval 1=本帧有效，0=陀螺仪 ID 校验失败（通信异常，整帧放弃）
   * @note   **先读进局部缓冲、全部校验通过后才写进输出结构体**，避免"读一半失败"
   *         导致加速度计与陀螺仪来自不同采样时刻的数据被拼接在一起。
   *         校验失败时整个结构体保持上一次的有效值不变。
   */
-void BMI088_Info_Update(BMI088_Info_Typedef *BMI088_Info)
+uint8_t BMI088_Info_Update(BMI088_Info_Typedef *BMI088_Info)
 {
     uint8_t buf[8];
     int16_t accel_raw[3];
@@ -167,7 +165,7 @@ void BMI088_Info_Update(BMI088_Info_Typedef *BMI088_Info)
     BMI088_Gyro_Read_Multi_Reg(BMI088_GYRO_CHIP_ID, buf, 8);
     if (buf[0] != BMI088_GYRO_CHIP_ID_VALUE)
     {
-        return;                             /* 通信异常：整体放弃，保留上次数据 */
+        return 0U;                          /* 通信异常：整体放弃，保留上次数据 */
     }
     gyro_raw[0] = (int16_t)((uint16_t)((uint16_t)buf[3] << 8) | buf[2]);
     gyro_raw[1] = (int16_t)((uint16_t)((uint16_t)buf[5] << 8) | buf[4]);
@@ -209,9 +207,27 @@ void BMI088_Info_Update(BMI088_Info_Typedef *BMI088_Info)
                             BMI088_GYRO_SEN * (float)gyro_raw[2] - BMI088_Info->Offsets_Gyro_Z);
 
     BMI088_Info->Temperature = (float)temp_raw * BMI088_TEMP_FACTOR + BMI088_TEMP_OFFSET;
+    return 1U;
 }
 
 /* Private functions ---------------------------------------------------------*/
+
+/**
+  * @brief 初始化阶段毫秒延时
+  * @note  调度器已运行时用 osDelay 让出 CPU（ImuTask 是最高优先级，忙等会饿死
+  *        所有低优先级任务）；调度器未启动时才退回 DWT 忙等。
+  */
+static void BMI088_InitDelay_ms(uint32_t ms)
+{
+    if (osKernelGetState() == osKernelRunning)
+    {
+        (void)osDelay(ms);
+    }
+    else
+    {
+        DWT_Delay_ms(ms);
+    }
+}
 
 /**
   * @brief  初始化加速度计（通信检测 → 软件复位 → 写配置 → 逐项校验）
@@ -227,9 +243,9 @@ static BMI088_Status_e BMI088_Accel_Init(void)
     BMI088_Accel_Read_Single_Reg(BMI088_ACCEL_CHIP_ID, &res);
     DWT_Delay_us(BMI088_COM_WAIT_SENSOR_TIME);
 
-    /* 软件复位（写 0xB6 到 0x7E），等待 80ms */
+    /* 软件复位（写 0xB6 到 0x7E），等待 80ms（让出 CPU，不忙等） */
     BMI088_Accel_Write_Single_Reg(BMI088_ACCEL_SOFTRESET, BMI088_ACCEL_SOFTRESET_VALUE);
-    DWT_Delay_ms(BMI088_LONG_DELAY_TIME);
+    BMI088_InitDelay_ms(BMI088_LONG_DELAY_TIME);
 
     /* 复位后再次检测通信 */
     BMI088_Accel_Read_Single_Reg(BMI088_ACCEL_CHIP_ID, &res);
@@ -271,9 +287,9 @@ static BMI088_Status_e BMI088_Gyro_Init(void)
     BMI088_Gyro_Read_Single_Reg(BMI088_GYRO_CHIP_ID, &res);
     DWT_Delay_us(BMI088_COM_WAIT_SENSOR_TIME);
 
-    /* 软件复位（写 0xB6 到 0x14），等待 80ms */
+    /* 软件复位（写 0xB6 到 0x14），等待 80ms（让出 CPU，不忙等） */
     BMI088_Gyro_Write_Single_Reg(BMI088_GYRO_SOFTRESET, BMI088_GYRO_SOFTRESET_VALUE);
-    DWT_Delay_ms(BMI088_LONG_DELAY_TIME);
+    BMI088_InitDelay_ms(BMI088_LONG_DELAY_TIME);
 
     /* 复位后再次检测通信 */
     BMI088_Gyro_Read_Single_Reg(BMI088_GYRO_CHIP_ID, &res);
@@ -356,11 +372,8 @@ uint8_t BMI088_CalibrateGyro(uint8_t max_retry)
             }
             valid++;
 
-            /* 每 50 个样本让出一次 CPU（ImuTask 是最高优先级，不能长期独占） */
-            if ((n % 50U) == 49U)
-            {
-                osDelay(1U);
-            }
+            /* 避免同一寄存器值被连续计入几十次，校准窗口约 1 s。 */
+            osDelay(1U);
         }
 
         /* 有效样本太少说明 SPI 不稳定，本次结果不可信 */

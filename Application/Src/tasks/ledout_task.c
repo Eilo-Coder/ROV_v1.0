@@ -6,7 +6,7 @@
   *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
   */
 #include "ledout_task.h"
-#include "cmsis_os2.h"
+#include "app_period.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "app_config.h"
@@ -29,7 +29,6 @@ void LedOutTaskFunction(void *argument)
         /* Led0/Led1 为 0~100 的亮度百分比 */
         BSP_PWM_SetLight(0U, ctrl.Led0);
         BSP_PWM_SetLight(1U, ctrl.Led1);
-        tick += PERIOD_LEDOUT_MS;
-        osDelayUntil(tick);
+        App_WaitNext(&tick, PERIOD_LEDOUT_MS);
     }
 }

@@ -3,7 +3,7 @@
   ******************************************************************************
   * @file           : Remote_Control.c
   * @brief          : SBUS 遥控器协议解析（USART3，100000 9N1）
-  * @attention      : SBUS_Rx_Buf 是 DMA 直接写入的接收缓冲，必须在普通 SRAM
+  * @attention      : SBUS_Rx_Buf 是任务侧读缓冲，BSP_UART_Read() 把环形缓冲里的字节拷进来
   ******************************************************************************
   * @details        文件结构（和 MiniPC.c 保持同一套路，改哪块就看哪块）：
   *            [1] 配置            —— 帧长 / 帧头帧尾 / 端口
@@ -17,6 +17,8 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "Remote_Control.h"
+#include "cmsis_os2.h"
+#include "app_config.h"
 #include "bsp_uart.h"
 #include "stddef.h"
 #include <stdint.h>
@@ -32,14 +34,22 @@
 
 /* [2] 内部状态 -------------------------------------------------------------- */
 
-/** @brief SBUS 接收缓冲，DMA 直接写入；一帧 25 字节，留两倍余量 */
+/** @brief 任务侧读缓冲：BSP_UART_Read() 每次最多取 SBUS_RX_BUF_NUM 字节 */
 uint8_t SBUS_Rx_Buf[SBUS_RX_BUF_NUM];
+
+/**
+ * @brief 接收累积区：跨 Data_Check 调用存活。
+ * @note  SBUS 是连续流，IDLE 不保证落在帧边界（可能收到半帧，也可能两帧粘一起），
+ *        所以必须自己拼接，再从里面按 0x0F 帧头 + 0x00 帧尾扫出完整帧。
+ */
+static uint8_t  s_acc[SBUS_RX_ACC_NUM];
+static uint16_t s_acc_len;
 
 /** @brief 遥控器通道数据全局实例 */
 Remote_Control_Typedef remote_control;
 
 /** @brief 连续多少次 Data_Check 没拿到"合法且未失控"的帧 */
-static uint16_t s_lost_checks;
+static uint32_t s_last_good;
 
 /**
  * @brief 各通道拨杆状态变化回调池
@@ -62,37 +72,21 @@ static bool SBUS_FrameIsValid(const uint8_t *buf, uint16_t len)
         && (buf[SBUS_FRAME_LEN - 1U] == SBUS_TAIL_BYTE);
 }
 
-/**
- * @brief  链路状态跟踪：拿到合法帧就清计数，否则累加；超过阈值判失联。
- * @note   设备层拿不到系统 tick，所以用"被调用了多少次"计时，调用方必须周期调用。
- *         一帧误码不会立刻掉线（要连续 SBUS_LINK_LOST_CHECKS 次），防抖。
- */
+/* 失控标志立即撤销控制权，静默按系统 tick 判断。 */
 static void SBUS_TrackLink(bool frame_ok)
 {
+    uint32_t now = osKernelGetTickCount();
     if (frame_ok)
     {
-        s_lost_checks = 0U;
+        s_last_good = now;
+        remote_control.ConnectState = 1U;
     }
-    else if (s_lost_checks < SBUS_LINK_LOST_CHECKS)
+    else if (remote_control.Failsafe || remote_control.FrameLost || now - s_last_good >= SOURCE_STALE_MS)
     {
-        s_lost_checks++;
+        remote_control.ConnectState = 0U;
     }
-    remote_control.ConnectState = (s_lost_checks < SBUS_LINK_LOST_CHECKS) ? 1U : 0U;
 }
 
-/**
- * @brief  将 SBUS 原始字节流解析为 16 通道遥控器数值
- * @param  sbus_buf: SBUS 25 字节原始帧指针
- * @param  remote_ctrl: 解析结果输出结构体
- * @note   SBUS 帧格式（25 字节）：
- *           [0]      = 起始标志 0x0F
- *           [1~22]   = 16 通道数据，每通道 11 bit 紧密排列（值域 0~2047）
- *           [23]     = 标志位：bit0/bit1 = 数字通道 CH17/CH18，bit2 = 帧丢失，bit3 = 失控保护
- *           [24]     = 结束标志 0x00
- *         各通道通过跨字节位移 + 掩码 0x07FF 提取。
- *         调用前必须已通过 SBUS_FrameIsValid 校验。
- *         本函数不改 ConnectState，连接状态统一由 SBUS_TrackLink 维护。
- */
 void SBUS_TO_RC(const uint8_t *sbus_buf, Remote_Control_Typedef *remote_ctrl)
 {
     remote_ctrl->CH1  = ((int16_t)sbus_buf[ 1] >> 0 | ((int16_t)sbus_buf[ 2] << 8 )) & 0x07FF;
@@ -125,22 +119,64 @@ void Remote_UART_Init(void)
 {
     memset(&remote_control, 0, sizeof(remote_control));
     memset(channel_callbacks, 0, sizeof(channel_callbacks));
-    s_lost_checks = SBUS_LINK_LOST_CHECKS;   /* 开机先当失联，收到第一帧合法数据才算连上 */
-    BSP_UART_RegisterRx(SBUS_PORT, SBUS_Rx_Buf, SBUS_RX_BUF_NUM);
+    memset(s_acc, 0, sizeof(s_acc));
+    s_acc_len    = 0U;
+    s_last_good = 0U;
+    BSP_UART_RegisterRx(SBUS_PORT);          /* 环形缓冲由 BSP 内部持有 */
 }
 
 bool Remote_Data_Check(void)
 {
-    uint16_t len = 0U;
-    bool link_ok = false;   /* 本次调用是否证明"链路正常" */
+    uint16_t len;
+    uint16_t i = 0U;
+    bool     link_ok = false;   /* 本次调用是否证明"链路正常" */
 
-    if (BSP_UART_TakeFrame(SBUS_PORT, &len))
+    len = BSP_UART_Read(SBUS_PORT, SBUS_Rx_Buf, (uint16_t)sizeof(SBUS_Rx_Buf));
+
+    if (len > 0U)
     {
-        if (SBUS_FrameIsValid(SBUS_Rx_Buf, len))
+        /* ---- 1. 追加：累积区放不下时丢弃最旧的数据，保证最新字节一定能进 ---- */
+        if (len > (uint16_t)(SBUS_RX_ACC_NUM - s_acc_len))
         {
-            SBUS_TO_RC(SBUS_Rx_Buf, &remote_control);
+            uint16_t room = (uint16_t)(SBUS_RX_ACC_NUM - s_acc_len);
+            uint16_t drop = (uint16_t)(len - room);
+
+            if (drop >= s_acc_len)
+            {
+                s_acc_len = 0U;
+            }
+            else
+            {
+                memmove(&s_acc[0], &s_acc[drop], (size_t)(s_acc_len - drop));
+                s_acc_len = (uint16_t)(s_acc_len - drop);
+            }
+        }
+        memcpy(&s_acc[s_acc_len], SBUS_Rx_Buf, (size_t)len);
+        s_acc_len = (uint16_t)(s_acc_len + len);
+    }
+
+    /* ---- 2. 扫描：按 0x0F 帧头 + 0x00 帧尾找出所有完整的 25 字节帧 ----
+       帧头对不上就跳 1 字节继续找；不能直接跳 25，因为真正的帧头可能就在后面 1~2 字节。 */
+    while ((uint16_t)(s_acc_len - i) >= SBUS_FRAME_LEN)
+    {
+        if (SBUS_FrameIsValid(&s_acc[i], SBUS_FRAME_LEN))
+        {
+            SBUS_TO_RC(&s_acc[i], &remote_control);
             /* 帧合法但接收机进入了失控保护，同样不算链路正常 */
-            link_ok = (remote_control.Failsafe == 0U);
+            link_ok = !remote_control.Failsafe && !remote_control.FrameLost;
+            i = (uint16_t)(i + SBUS_FRAME_LEN);
+            continue;
+        }
+        i++;
+    }
+
+    /* ---- 3. 没用掉的尾巴挪到开头，等下一次拼接（处理断帧）---- */
+    if (i > 0U)
+    {
+        s_acc_len = (uint16_t)(s_acc_len - i);
+        if (s_acc_len > 0U)
+        {
+            memmove(&s_acc[0], &s_acc[i], (size_t)s_acc_len);
         }
     }
 

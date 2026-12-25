@@ -83,7 +83,8 @@ typedef struct _PID_TypeDef
     float Integral;            /* 误差积分累加                  */
     float Pout;                /* 比例输出 = KP * Err[0]       */
     float Iout;                /* 积分输出 = KI * Integral     */
-    float Dout;                /* 微分输出 = KD * (Err[0]-Err[1]) */
+    float Dout;                /* 位置式对测量做微分，避免目标阶跃冲击 */
+    bool HasHistory;          /* 清零后首拍仅使用 P/I */
     float Output;              /* 总输出 = Pout + Iout + Dout  */
 
     LowPassFilter1p_Info_TypeDef Dout_LPF;           /* 微分输出一阶滤波 */
@@ -102,6 +103,9 @@ typedef struct _PID_TypeDef
 /* Exported functions prototypes ---------------------------------------------*/
 
 void PID_Init(PID_Info_TypeDef *PID, PID_Type_e Type, float Param[PID_PARAMETER_NUM]);
+/* periods 是距离上次采样经过的标定周期数，航向环打开 wrap_deg。 */
+float PID_CalculateSample(PID_Info_TypeDef *PID, float Target, float Measure,
+                          float periods, bool wrap_deg);
 float PID_Calculate(PID_Info_TypeDef *PID, float Target, float Measure);
 
 #ifdef __cplusplus

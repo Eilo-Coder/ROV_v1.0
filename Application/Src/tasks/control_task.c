@@ -13,26 +13,20 @@
  *          两种模式的指令都写入同一个 0xC1 帧的相同字节，走同一条映射路径。
  */
 #include "control_task.h"
-#include "cmsis_os2.h"
+#include "app_period.h"
 #include "FreeRTOS.h"
 #include "queue.h"
+#include "task.h"
+#include <string.h>
+#include <stdlib.h>
+#include <math.h>
 #include "app_config.h"
 #include "app_queues.h"
 #include "app_types.h"
 #include "app_rov.h"
+#include "move_safety.h"
 #include "MiniPC.h"
 #include "Attitude.h"
-
-/* ========================== 控制源 ========================== */
-
-/** @brief 仲裁后生效的控制源。 */
-typedef enum
-{
-    Control_Src_None = 0,   /**< 全部离线，输出清零 */
-    Control_Src_Sbus,       /**< SBUS 遥控器 */
-    Control_Src_Ano,        /**< ANO 遥控 */
-    Control_Src_Host,       /**< 上位机（MiniPC / 鲁班猫） */
-} Control_Source_e;
 
 /* ========================== 内部函数 ========================== */
 
@@ -55,9 +49,65 @@ static int16_t Control_Clamp(int32_t v)
  */
 static float Control_ClampDepth(float d)
 {
-    if (d < DEPTH_MIN_TARGET) { return DEPTH_MIN_TARGET; }
+    if (!isfinite(d) || d < DEPTH_MIN_TARGET) { return DEPTH_MIN_TARGET; }
     if (d > DEPTH_MAX_TARGET) { return DEPTH_MAX_TARGET; }
     return d;
+}
+
+/* 定深目标按控制周期积分，满杆也只移动一个周期允许的距离。 */
+static float Control_StepDepth(float depth, int32_t down)
+{
+    float scale = (float)Control_Clamp(down) / (float)CMD_SPEED_LIMIT;
+    return Control_ClampDepth(depth + scale * DEPTH_TARGET_RATE_MPS * PERIOD_CONTROL_MS * 0.001f);
+}
+
+/* 受阻时不无限累积潜深。偏离目标时仍保留原定深点，反打立即允许。 */
+static float Control_LimitDepthLead(float old, float requested, float measured)
+{
+    if (requested > old)
+        return fminf(requested, fmaxf(old, measured + DEPTH_MAX_LEAD_M));
+    if (requested < old)
+        return fmaxf(requested, fminf(old, measured - DEPTH_MAX_LEAD_M));
+    return old;
+}
+
+static float Control_WrapYaw(float deg)
+{
+    if (!isfinite(deg)) return 0.0f;
+    deg = fmodf(deg, 360.0f);
+    if (deg > 180.0f) deg -= 360.0f;
+    if (deg <= -180.0f) deg += 360.0f;
+    return deg;
+}
+
+/* 切入时只捕获一次。持续转向只在目标尚未过度超前时累加，松杆不随测量漂移。
+   手动偏航杆在航向保持期间直接生效，并把保持目标移到当前航向，
+   这样平移中仍可转向，松杆后保持新航向而不是转回旧目标。 */
+static void Control_Yaw(RovControl_t *ctrl, uint16_t previous, int32_t turn, int32_t manual)
+{
+    const uint16_t mask = RovStart | YawControl;
+    float heading = Control_WrapYaw(Attitude_Info.yaw_deg);
+    if ((ctrl->Mode & mask) != mask)
+    {
+        ctrl->AngleYaw = heading;
+        ctrl->SpeedYaw = Control_Clamp(manual);
+        return;
+    }
+    if (manual != 0)
+    {
+        ctrl->AngleYaw = heading;
+        ctrl->SpeedYaw = Control_Clamp(manual);
+        return;
+    }
+    ctrl->SpeedYaw = 0;
+    if ((previous & mask) != mask) ctrl->AngleYaw = heading;
+    if (!turn) return;
+    float step = Control_Clamp(turn) * (YAW_TARGET_RATE_DPS / CMD_SPEED_LIMIT)
+               * (PERIOD_CONTROL_MS * 0.001f);
+    float lead = Control_WrapYaw(ctrl->AngleYaw - heading);
+    float room = YAW_MAX_LEAD_DEG - copysignf(1.0f, step) * lead;
+    if (room > 0.0f)
+        ctrl->AngleYaw = Control_WrapYaw(ctrl->AngleYaw + copysignf(fminf(room, fabsf(step)), step));
 }
 
 /* ---------- 各控制源的字段映射 ---------- */
@@ -71,32 +121,38 @@ static float Control_ClampDepth(float d)
  */
 static void Control_FromSbus(const SbusMsg_t *sbus, RovControl_t *ctrl)
 {
+    uint16_t previous = ctrl->Mode;
     int32_t ch1 = (int32_t)sbus->CH1 - 1024;   /* 左右平移 */
     int32_t ch2 = (int32_t)sbus->CH2 - 1024;   /* 前后     */
     int32_t ch3 = (int32_t)sbus->CH3 - 1024;   /* 垂向     */
     int32_t ch4 = (int32_t)sbus->CH4 - 1024;   /* 偏航     */
 
+    /* 与回中判据保持一致，避免拨杆解锁时把中位偏移送给推进器。 */
+    if (abs(ch1) <= 60) { ch1 = 0; }
+    if (abs(ch2) <= 60) { ch2 = 0; }
+    if (abs(ch3) <= 60) { ch3 = 0; }
+    if (abs(ch4) <= 60) { ch4 = 0; }
     ctrl->SpeedX = Control_Clamp(ch1);
     ctrl->SpeedY = Control_Clamp(ch2);
 
     /* CH5：三档拨杆决定解锁与航向保持；>1600 解锁+航向，>600 仅解锁 */
     ctrl->Mode &= (uint16_t)~(RovStart | YawControl);
-    if (sbus->CH5 > 1600U)
+    if (sbus->CH5 > 1600)
     {
         ctrl->Mode |= (uint16_t)(RovStart | YawControl);
     }
-    else if (sbus->CH5 > 600U)
+    else if (sbus->CH5 > 600)
     {
         ctrl->Mode |= (uint16_t)RovStart;
     }
 
     /* CH7：居中=仅姿态保持，上拨=姿态+定深 */
     ctrl->Mode &= (uint16_t)~(PitchRollControl | DeepinControl);
-    if (sbus->CH7 > 1600U)
+    if (sbus->CH7 > 1600)
     {
         ctrl->Mode |= (uint16_t)(PitchRollControl | DeepinControl);
     }
-    else if ((sbus->CH7 > 900U) && (sbus->CH7 < 1150U))
+    else if ((sbus->CH7 > 900) && (sbus->CH7 < 1150))
     {
         ctrl->Mode |= (uint16_t)PitchRollControl;
     }
@@ -104,30 +160,15 @@ static void Control_FromSbus(const SbusMsg_t *sbus, RovControl_t *ctrl)
     /* 定深时 CH3 累加深度目标，否则作为垂向速度 */
     if (((ctrl->Mode & DeepinControl) != 0U) && ((ctrl->Mode & RovStart) != 0U))
     {
-        ctrl->PositionZ = Control_ClampDepth(ctrl->PositionZ + (float)ch3 / 1200.0f);
+        ctrl->PositionZ = Control_StepDepth(ctrl->PositionZ, ch3);
         ctrl->SpeedZ    = 0;
     }
     else
     {
         ctrl->SpeedZ = Control_Clamp(ch3);
-        /* 不定深时把深度目标回落到最小值，这样下次重新开启定深时
-           从最浅处起步，而不是停在一个陈旧的目标上。 */
-        ctrl->PositionZ = DEPTH_MIN_TARGET;
     }
 
-    /* 航向保持时 CH4 累加航向目标，否则作为偏航速度 */
-    if ((ctrl->Mode & YawControl) != 0U)
-    {
-        ctrl->AngleYaw += (float)ch4 / 600.0f;
-        while (ctrl->AngleYaw >  180.0f) { ctrl->AngleYaw -= 360.0f; }
-        while (ctrl->AngleYaw <= -180.0f) { ctrl->AngleYaw += 360.0f; }
-        ctrl->SpeedYaw = 0;
-    }
-    else
-    {
-        ctrl->AngleYaw = Attitude_Info.yaw_deg;
-        ctrl->SpeedYaw = Control_Clamp(ch4 / 3);
-    }
+    Control_Yaw(ctrl, previous, ch4, ch4 / 3);
 
     ctrl->AnglePitch = 0.0f;
     ctrl->AngleRoll  = 0.0f;
@@ -166,6 +207,7 @@ static void Control_FromSbus(const SbusMsg_t *sbus, RovControl_t *ctrl)
  */
 static void Control_FromAno(const AnoRemoteMsg_t *ano, RovControl_t *ctrl)
 {
+    uint16_t previous = ctrl->Mode;
     ctrl->Mode &= (uint16_t)~RovStart;
     if (ano->lock != 0U)
     {
@@ -174,22 +216,9 @@ static void Control_FromAno(const AnoRemoteMsg_t *ano, RovControl_t *ctrl)
 
     ctrl->SpeedX = Control_Clamp(ano->CH1);
     ctrl->SpeedY = Control_Clamp(ano->CH2);
-    ctrl->SpeedZ = Control_Clamp(ano->CH3);
-
-    /* ANO 帧没有独立的航向保持开关，由进入本分支前已置好的 YawControl 位决定。
-       注意不能在判断前清除该位，否则航向保持永远不会生效。 */
-    if ((ctrl->Mode & YawControl) != 0U)
-    {
-        ctrl->AngleYaw += (float)ano->CH4 / 600.0f;
-        while (ctrl->AngleYaw >  180.0f) { ctrl->AngleYaw -= 360.0f; }
-        while (ctrl->AngleYaw <= -180.0f) { ctrl->AngleYaw += 360.0f; }
-        ctrl->SpeedYaw = 0;
-    }
-    else
-    {
-        ctrl->AngleYaw = Attitude_Info.yaw_deg;
-        ctrl->SpeedYaw = Control_Clamp(ano->CH4 / 3);
-    }
+    /* 2603 ANO 的 CH3 正向上，CH4 正向右。 */
+    ctrl->SpeedZ = Control_Clamp(-(int32_t)ano->CH3);
+    Control_Yaw(ctrl, previous, -(int32_t)ano->CH4, -(int32_t)ano->CH4 / 3);
 
     ctrl->AnglePitch = 0.0f;
     ctrl->AngleRoll  = 0.0f;
@@ -211,16 +240,18 @@ static void Control_FromAno(const AnoRemoteMsg_t *ano, RovControl_t *ctrl)
  * @brief 把上位机（MiniPC）控制帧映射为统一控制命令。
  * @param hc 上位机控制数据，四个轴向量已是 ±1000 的成品值。
  * @param ctrl 输出的控制命令。
- * @note  设备层已完成 0~255 → ±1000 的线性映射、一阶低通与死区处理，
- *        这里只做限幅，摇杆行程与推力保持线性关系。
- *        链路失联（linked = 0）时撤掉 RovStart，防止推进器继续执行最后一帧指令。
+ * @note  设备层已按 C1 运动量程映射到 ±1000、一阶低通与死区处理，
+ *        本层负责符号、模式仲裁及闭环目标更新。
+ *        运动帧过期（motion_valid = 0）时撤掉 RovStart，防止推进器继续执行最后一帧指令。
  */
 static void Control_FromHost(const MiniPC_Ctrl_t *hc, RovControl_t *ctrl)
 {
-    ctrl->Mode &= (uint16_t)~(RovStart | YawControl | DeepinControl | PitchRollControl);
+    uint16_t previous = ctrl->Mode;
+    ctrl->Mode = 0U;
 
-    /* 链路在线才允许解锁 */
-    if (hc->linked == 0U)
+    ctrl->Led0 = ctrl->Led1 = (uint8_t)(((uint32_t)hc->light * 100U + 127U) / 255U);
+    /* 定深/自稳打开时四轴回中仍是合法保持帧，不能当作撤掉解锁的模式切换。 */
+    if (!hc->motion_valid || (hc->neutral && !hc->depth_hold && !hc->stabilize))
     {
         ctrl->SpeedX = ctrl->SpeedY = ctrl->SpeedZ = ctrl->SpeedYaw = 0;
         ctrl->PositionZ = Control_ClampDepth(ctrl->PositionZ);
@@ -230,48 +261,28 @@ static void Control_FromHost(const MiniPC_Ctrl_t *hc, RovControl_t *ctrl)
 
     ctrl->Mode |= (uint16_t)RovStart;
 
+    /* 回中帧只保留闭环模式，四轴一律归零，避免在异常数据下沿用旧推力。 */
+    const int32_t forward  = hc->neutral ? 0 : hc->forward;
+    const int32_t strafe   = hc->neutral ? 0 : hc->strafe;
+    const int32_t yawrate  = hc->neutral ? 0 : hc->yawrate;
+    const int32_t vertical = hc->neutral ? 0 : hc->vertical;
+
     /* 四个轴向量已经是 ±1000 的成品值，直接限幅即可 */
-    ctrl->SpeedX = Control_Clamp(hc->strafe);     /* 平移：正 = 右 */
-    ctrl->SpeedY = Control_Clamp(hc->forward);    /* 前后：正 = 前进 */
-    ctrl->SpeedZ = Control_Clamp(hc->vertical);   /* 垂向：正 = 上升 */
+    ctrl->SpeedX = Control_Clamp(strafe);     /* 平移：正 = 右 */
+    ctrl->SpeedY = Control_Clamp(forward);    /* 前后：正 = 前进 */
+    /* 协议仍按上升/右转为正解码。进入 2603 混控坐标时只翻转一次。 */
+    ctrl->SpeedZ = Control_Clamp(-vertical);
 
-    /* B9 Bit0 = 定深姿态使能 */
-    if (hc->depth_hold != 0U)
-    {
-        ctrl->Mode |= (uint16_t)(DeepinControl | PitchRollControl);
-    }
-
-    /* B9 Bit1 = 自稳（航向保持） */
-    if (hc->stabilize != 0U)
-    {
-        ctrl->Mode |= (uint16_t)YawControl;
-    }
-
-    /* 有水平运动量时锁航向，使平移过程中船首方向保持稳定；
-       纯转向时用 SpeedYaw。YawControl 优先级高于 SpeedYaw。 */
-    if ((hc->forward != 0) || (hc->strafe != 0))
-    {
-        ctrl->Mode |= (uint16_t)YawControl;
-    }
-
-    if ((ctrl->Mode & YawControl) != 0U)
-    {
-        /* 航向保持：目标追当前值 + 偏航速度增量 */
-        ctrl->AngleYaw = Attitude_Info.yaw_deg + ((float)hc->yawrate * 0.1f);
-        while (ctrl->AngleYaw >  180.0f) { ctrl->AngleYaw -= 360.0f; }
-        while (ctrl->AngleYaw <= -180.0f) { ctrl->AngleYaw += 360.0f; }
-        ctrl->SpeedYaw = 0;
-    }
-    else
-    {
-        ctrl->AngleYaw = Attitude_Info.yaw_deg;
-        ctrl->SpeedYaw = Control_Clamp(hc->yawrate);
-    }
+    /* 2603 HostEn 分支，B9.0 定深、B9.1 调平，平移期间定向。 */
+    if (hc->depth_hold) ctrl->Mode |= DeepinControl;
+    if (hc->stabilize) ctrl->Mode |= PitchRollControl;
+    if (forward || strafe) ctrl->Mode |= YawControl;
+    Control_Yaw(ctrl, previous, -yawrate, -yawrate);
 
     /* 垂向：定深时上位机给的是深度增量，否则是垂向速度 */
     if ((ctrl->Mode & DeepinControl) != 0U)
     {
-        ctrl->PositionZ = Control_ClampDepth(ctrl->PositionZ - ((float)hc->vertical * 0.001f));
+        ctrl->PositionZ = Control_StepDepth(ctrl->PositionZ, -vertical);
         ctrl->SpeedZ    = 0;
     }
     else
@@ -282,8 +293,6 @@ static void Control_FromHost(const MiniPC_Ctrl_t *hc, RovControl_t *ctrl)
     ctrl->AnglePitch = 0.0f;
     ctrl->AngleRoll  = 0.0f;
 
-    /* 灯光：0xC1 的 B10（0~255）折算成 0~100 百分比 */
-    ctrl->Led0 = ctrl->Led1 = (uint8_t)(((uint32_t)hc->light * 100U) / 255U);
 }
 
 /* ========================== 任务入口 ========================== */
@@ -296,66 +305,95 @@ void ControlTask_Function(void *argument)
     RovControl_t     ctrl  = {0};                    /* 仲裁后的统一控制命令 */
     SbusMsg_t        sbus  = {0};                    /* SBUS 输入缓存 */
     AnoRemoteMsg_t   ano   = {0};                    /* ANO 输入缓存 */
-    const MiniPC_Ctrl_t *hc = MiniPC_GetCtrl();      /* 上位机控制数据（只读引用） */
-    uint8_t          src;                            /* 当前生效的控制源 */
+    uint8_t last_src = Control_Src_None;
+    PressureMsg_t depth = {0};
 
     for (;;)
     {
-        /* ---- 1. 依次 peek 各路输入（任一路无数据都要能继续运行） ---- */
-        (void)xQueuePeek(SbusMessageQueueHandle,  &sbus, 0);
-        (void)xQueuePeek(AnoRemoteRxQueueHandle,  &ano,  0);
+        /* 高优先级任务可能抢占。压力、时间戳和在线状态必须来自同一拍。 */
+        taskENTER_CRITICAL();
+        bool has_depth = xQueuePeek(PressureMessageQueueHandle, &depth, 0) &&
+                         (App_RovGetStatus() & PressureInit);
+        uint32_t depth_tick = g_rov_health.pressure;
+        (void)xQueuePeek(SbusMessageQueueHandle, &sbus, 0);
+        (void)xQueuePeek(AnoRemoteRxQueueHandle, &ano, 0);
+        MiniPC_Ctrl_t hc = *MiniPC_GetCtrl();
+        uint32_t ano_tick = g_rov_health.ano;
+        uint32_t sbus_tick = g_rov_health.sbus;
+        taskEXIT_CRITICAL();
+        uint32_t now = osKernelGetTickCount();
+        uint8_t src = Control_Src_None;
+        uint32_t stamp = 0U;
+        if (sbus.Connect && now - sbus_tick < SOURCE_STALE_MS)
+        {
+            src = Control_Src_Sbus;
+            stamp = sbus_tick;
+        }
+        else if (ano.Connect && now - ano_tick < SOURCE_STALE_MS)
+        {
+            src = Control_Src_Ano;
+            stamp = ano_tick;
+        }
+        else if (hc.motion_valid && now - hc.motion_tick < SOURCE_STALE_MS)
+        {
+            src = Control_Src_Host;
+            stamp = hc.motion_tick;
+        }
 
-        /* ---- 2. 源仲裁：SBUS > ANO > 上位机 ---- */
-        if (sbus.Connect != 0U)
+        if (src != last_src || !src || stamp - g_rov_health.command >= SOURCE_STALE_MS)
         {
-            src = (uint8_t)Control_Src_Sbus;
+            memset(&ctrl, 0, sizeof(ctrl));
+            ctrl.AngleYaw = Attitude_Info.yaw_deg;
         }
-        else if (ano.Connect != 0U)
-        {
-            src = (uint8_t)Control_Src_Ano;
-        }
-        else if (hc->linked != 0U)
-        {
-            src = (uint8_t)Control_Src_Host;
-        }
-        else
-        {
-            src = (uint8_t)Control_Src_None;
-        }
-
-        /* ---- 3. 按源映射 ---- */
+        last_src = src;
+        ctrl.Source = src;
+        ctrl.Neutral = 0U;
+        uint16_t old_mode = ctrl.Mode;
+        float old_depth = ctrl.PositionZ;
         switch (src)
         {
             case Control_Src_Sbus:
                 Control_FromSbus(&sbus, &ctrl);
+                ctrl.Neutral = sbus.CH5 <= 600 && abs(sbus.CH1 - 1024) <= 60 &&
+                               abs(sbus.CH2 - 1024) <= 60 && abs(sbus.CH3 - 1024) <= 60 &&
+                               abs(sbus.CH4 - 1024) <= 60;
                 break;
-
             case Control_Src_Ano:
                 Control_FromAno(&ano, &ctrl);
+                ctrl.Neutral = !ano.lock && !ano.CH1 && !ano.CH2 && !ano.CH3 && !ano.CH4;
                 break;
-
             case Control_Src_Host:
-                Control_FromHost(hc, &ctrl);
+                Control_FromHost(&hc, &ctrl);
+                ctrl.Neutral = hc.neutral;
                 break;
-
-            case Control_Src_None:
             default:
-                /* 全部离线：清零并撤掉解锁位，推进器不会拿着最后一帧指令继续跑 */
-                ctrl.Mode    = 0U;
-                ctrl.SpeedX  = 0;
-                ctrl.SpeedY  = 0;
-                ctrl.SpeedZ  = 0;
-                ctrl.SpeedYaw= 0;
-                ctrl.AngleYaw = Attitude_Info.yaw_deg;
-                ctrl.AnglePitch = 0.0f;
-                ctrl.AngleRoll  = 0.0f;
+                if (hc.linked)
+                {
+                    ctrl.Led0 = ctrl.Led1 = (uint8_t)((hc.light * 100U + 127U) / 255U);
+                }
                 break;
         }
-
-        /* ---- 4. 发布 ---- */
+        /* 切入定深时从实测深度起步，避免沿用上一控制源的目标。 */
+        const uint16_t depth_mask = RovStart | DeepinControl;
+        bool usable = has_depth && now - depth_tick < PRESSURE_STALE_MS && Move_DepthInRange(&depth);
+        ctrl.DepthInvalid = (ctrl.Mode & DeepinControl) && !usable;
+        /* 即使下一毫秒传感器恢复，也不能执行未捕获有效目标的定深命令。 */
+        if (ctrl.DepthInvalid) ctrl.Mode &= (uint16_t)~RovStart;
+        if ((old_mode & depth_mask) != depth_mask || (ctrl.Mode & depth_mask) != depth_mask)
+        {
+            ctrl.PositionZ = usable ? Control_ClampDepth(depth.depth) : DEPTH_MIN_TARGET;
+        }
+        else
+        {
+            ctrl.PositionZ = Control_LimitDepthLead(old_depth, ctrl.PositionZ, depth.depth);
+        }
+        ctrl.Mode &= (uint16_t)~FuzzyDepth;
+        if (USE_FUZZY_DEPTH && (ctrl.Mode & DeepinControl)) ctrl.Mode |= FuzzyDepth;
+        taskENTER_CRITICAL();
         (void)xQueueOverwrite(RovControlQueueHandle, &ctrl);
-
-        tick += PERIOD_CONTROL_MS;
-        osDelayUntil(tick);
+        g_rov_health.command = stamp;
+        g_rov_health.control = now;
+        taskEXIT_CRITICAL();
+        App_WaitNext(&tick, PERIOD_CONTROL_MS);
     }
 }

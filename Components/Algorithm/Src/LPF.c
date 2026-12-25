@@ -23,6 +23,7 @@
   */
 void LowPassFilter1p_Init(LowPassFilter1p_Info_TypeDef *LPF, float Alpha)
 {
+    LPF->Initialized = false;
     LPF->Alpha  = Alpha;
     LPF->Input  = 0;
     LPF->Output = 0;

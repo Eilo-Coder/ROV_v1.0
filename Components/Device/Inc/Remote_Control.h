@@ -4,7 +4,7 @@
   * @file           : Remote_Control.h
   * @brief          : SBUS 遥控器解析模块（USART3，100000 9N1）
   ******************************************************************************
-  * @attention      : SBUS_Rx_Buf 是 DMA 直接写入的接收缓冲，必须在普通 SRAM
+  * @attention      : SBUS_Rx_Buf 是任务侧读缓冲，BSP_UART_Read() 把环形缓冲里的字节拷进来
   ******************************************************************************
   */
 /* USER CODE END Header */
@@ -22,14 +22,15 @@ extern "C" {
 
 /* Defines ------------------------------------------------------------------*/
 
-#define SBUS_RX_BUF_NUM  50u      /* SBUS 接收缓冲区大小（一帧 25 字节，留两倍余量） */
+#define SBUS_RX_BUF_NUM  100u      /* 任务侧读缓冲大小：一次 BSP_UART_Read() 最多取这么多字节 */
 
 /**
- * @brief 连续多少次 Data_Check 没拿到"合法且未失控"的帧，判为失联（ConnectState = 0）。
- *        RemoteTaskFunction 10ms 调一次 -> 50 次 = 500ms。
- *        用调用次数而不是 tick，是因为设备层拿不到系统时间。
+ * @brief 接收累积区大小。
+ * @note  SBUS 是连续流，IDLE 不保证落在帧边界（可能收到半帧、也可能两帧粘一起），
+ *        所以设备层自己留一块跨调用存活的累积区拼接，再按帧头帧尾扫出完整帧。
+ *        100（单次读取上限）+ 24（不足一帧的尾巴）= 124，取 128 留足余量。
  */
-#define SBUS_LINK_LOST_CHECKS  50u
+#define SBUS_RX_ACC_NUM  128u
 
 /* Exported types ------------------------------------------------------------*/
 
@@ -95,14 +96,14 @@ extern Remote_Control_Typedef remote_control;
 /* Exported functions prototypes ---------------------------------------------*/
 
 /**
- * @brief  把 SBUS_Rx_Buf 注册给 USART3 并启动 DMA 空闲中断接收
+ * @brief  启动 USART3 的 DMA + IDLE 接收（环形缓冲由 BSP 内部持有）。
  * @note   在调度器启动前调用一次（App_Init）。开机默认"未连接"，收到第一帧合法数据才算连上。
  */
 void Remote_UART_Init(void);
 
 /**
- * @brief  SBUS 接收处理：有新帧就判断帧头帧尾，合法则解析到 remote_control；
- *        同时按调用次数做失联超时判定。
+ * @brief  SBUS 接收处理：从 BSP 环形缓冲取字节、拼接、按帧头帧尾扫帧，合法则解析到
+ *        remote_control；同时按调用次数做失联超时判定。
  * @retval true = 本次收到了一帧合法数据；false = 无新帧 / 帧不合法 / 失控保护中
  * @note   必须由 RemoteTaskFunction 每 10ms 周期调用，失联判定靠调用次数计
  */

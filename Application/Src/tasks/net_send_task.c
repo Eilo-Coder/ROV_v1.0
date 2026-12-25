@@ -6,7 +6,7 @@
   *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
   */
 #include "net_send_task.h"
-#include "cmsis_os2.h"
+#include "app_period.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "app_config.h"
@@ -25,7 +25,6 @@ void StartNetSendTaskFunction(void *argument)
         /* TODO: 轮询 5 个 socket：ANO / SDK1 / SDK2 / Remote / Ground */
         /* TODO: 共用 wizRecv 缓冲，访问前必须持有 wiz_mutexHandle */
         /* 函数名保持 CubeMX 生成的入口名 */
-        tick += PERIOD_NET_MS;
-        osDelayUntil(tick);
+        App_WaitNext(&tick, PERIOD_NET_MS);
     }
 }

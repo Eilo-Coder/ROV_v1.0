@@ -22,6 +22,8 @@
 #include "stm32f4xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+extern volatile unsigned long g_rov_fault;
+volatile uint32_t g_rov_cfsr, g_rov_hfsr;
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -106,6 +108,9 @@ void NMI_Handler(void)
 void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
+  g_rov_cfsr = SCB->CFSR;
+  g_rov_hfsr = SCB->HFSR;
+  g_rov_fault = 4;
 
   /* USER CODE END HardFault_IRQn 0 */
   while (1)

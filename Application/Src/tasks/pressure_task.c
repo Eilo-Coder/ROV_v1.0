@@ -1,20 +1,9 @@
-/**
-  * @file    pressure_task.c
-  * @brief   MS5837 深度与水温采集
-  * @note    入口函数 PressureTaskFunction 由 CubeMX 在 MX_FREERTOS_Init() 中以 osThreadNew 创建，
-  *          函数名必须与 .ioc 的 Entry Function 逐字一致（As external 约定）。
-  *          队列由 CubeMX 统一创建，本任务只使用句柄，严禁再次 osMessageQueueNew。
-  *
-  *          本任务负责三件事：
-  *            1. 初始化传感器成功后置位 PressureInit（move_task 的定深保护读这一位）
-  *            2. 每 20 ms 读一次深度/温度，覆盖写进 1 深邮箱队列
-  *            3. 读失败不发布假数据，只更新 connect_sta 并撤 PressureInit；
-  *               上一次的有效深度/温度仍留在 msg 里，供遥测和状态灯使用
-  */
+/* 失败也发布离线状态，避免定深沿用过期的最后一帧。 */
 #include "pressure_task.h"
-#include "cmsis_os2.h"
+#include "app_period.h"
 #include "FreeRTOS.h"
 #include "queue.h"
+#include "task.h"
 #include "app_config.h"
 #include "app_queues.h"
 #include "app_types.h"
@@ -28,37 +17,41 @@ void PressureTaskFunction(void *argument)
     PressureMsg_t msg = {0};
     MS5837_Data_t sample;
 
-    /* PROM CRC / 通信失败时不置 PressureInit：
-       move_task 的 Move_Block_DepthInvalid 保护生效，定深退回开环 SpeedZ，
-       不会拿未经校准的深度把推进器一直往下压。 */
-    if (MS5837_Init())
-    {
-        App_RovSetStatus(PressureInit);
-    }
-    else
-    {
-        App_RovResetStatus(PressureInit);
-    }
-
     for (;;)
     {
-        if (MS5837_Read(&sample))
+        if (!MS5837_Init())
         {
-            /* 深度（米）、温度（0.01℃ 整数）—— host_task / move_task 按此契约读取 */
-            msg.depth       = sample.depth_m;
-            msg.temp        = sample.temp;
-            msg.connect_sta = 1U;
-            App_RovSetStatus(PressureInit);
-            (void)xQueueOverwrite(PressureMessageQueueHandle, &msg);
-        }
-        else
-        {
-            /* 本帧失败：撤状态位、标注离线，但保留上一次的深度/温度 */
-            msg.connect_sta = 0U;
             App_RovResetStatus(PressureInit);
+            osDelay(500U);
+            continue;
         }
-
-        tick += PERIOD_PRESSURE_MS;
-        osDelayUntil(tick);
+        tick = osKernelGetTickCount();
+        unsigned failed = 0U;
+        while (failed < 5U)
+        {
+            MS5837_Result_t result = MS5837_Poll(&sample);
+            if (result == MS5837_DEPTH_READY)
+            {
+                failed = 0U;
+                msg.depth = sample.depth_m;
+                msg.temp = sample.temp;
+                msg.connect_sta = 1U;
+                /* 保证 MoveTask 看到的压力值和采样时间戳来自同一拍。 */
+                taskENTER_CRITICAL();
+                (void)xQueueOverwrite(PressureMessageQueueHandle, &msg);
+                g_rov_health.pressure = osKernelGetTickCount();
+                taskEXIT_CRITICAL();
+                App_RovSetStatus(PressureInit);
+            }
+            else
+            {
+                failed = result == MS5837_IO_ERROR ? failed + 1U : 0U;
+                App_RovResetStatus(PressureInit);
+                msg = (PressureMsg_t){0};
+                (void)xQueueOverwrite(PressureMessageQueueHandle, &msg);
+            }
+            App_WaitNext(&tick, PERIOD_PRESSURE_MS);
+        }
+        osDelay(500U);
     }
 }

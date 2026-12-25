@@ -1,29 +1,20 @@
-/**
-  * @file    bsp_uart.h
-  * @brief   串口通用传输层：DMA + IDLE 整帧接收（非阻塞）、中断发送（非阻塞）。
-  * @details BSP 只做"搬字节"，不认识队列、不解析任何协议，所以任何串口设备都能复用：
-  *
-  *          接收：设备层定义缓冲 Xxx_Rx_Buf，调 BSP_UART_RegisterRx(port,buf,cap)
-  *                DMA 直接往该缓冲写；每收到一帧（IDLE）回调里自动重启 DMA
-  *                任务周期调 BSP_UART_TakeFrame(port,&len) 得到"有没有新帧 + 长度"
-  *          发送：BSP_UART_Send(port,data,len) 把数据拷进 BSP 内部缓冲后中断发送
-  *                上一帧还没发完就返回 0（忙），不会阻塞任务
-  *
-  *          新接一路串口设备只要三步（USART3 SBUS / USART6 MiniPC 就是这么写的）：
-  *            1) 设备层：Xxx_UART_Init()  -> BSP_UART_RegisterRx()
-  *            2) 设备层：Xxx_Data_Check() -> BSP_UART_TakeFrame() + 判断 + 解析
-  *            3) 任务层：循环里 if (Xxx_Data_Check()) { 投队列 }
-  *
-  *          端口映射（与 .ioc 一致）：
-  *          USART1 PB6/PB7   USART2 PD5/PD6（未配 DMA，不能注册）
-  *          USART3 PD8/PD9（SBUS 遥控）   USART6 PC6/PC7（鲁班猫 MiniPC）
-  */
+/* DMA Normal + HAL ReceiveToIdle，环形缓冲由单一任务读取。 */
 #ifndef BSP_UART_H
 #define BSP_UART_H
 
 #include <stdint.h>
 
-#define BSP_UART_TX_MAX   64U   /**< 中断发送缓冲上限，单帧超过此长度会被拒绝 */
+
+#define BSP_UART_TX_MAX        64U    /**< 中断发送缓冲上限，单帧超过此长度会被拒绝 */
+
+#define BSP_UART_RX_DMA_SIZE   128U   /**< DMA 落地缓冲大小（每口），一帧放不下时可多次回调 */
+
+/**
+  * @brief 接收环形缓冲大小（每口），**必须是 2 的幂**。
+  * @note  容量决定"任务两次轮询之间最多能缓存多少字节"。
+  *        环满时丢弃新字节并累加 BSP_UART_GetDropped()，不会破坏已有数据。
+  */
+#define BSP_UART_RX_RING_SIZE  512U
 
 typedef enum
 {
@@ -35,23 +26,25 @@ typedef enum
 } BSP_UartPort_e;
 
 /**
-  * @brief  把设备层的接收缓冲挂到某路串口，并启动 DMA 空闲中断接收。
+  * @brief  启动某路串口的 DMA + IDLE 接收（环形缓冲由 BSP 内部持有）。
   * @param  port 端口
-  * @param  buf  接收缓冲（必须在普通 SRAM，不能放 CCM，DMA 够不着）
-  * @param  cap  缓冲容量（建议 >= 2 倍帧长）
-  * @note   之后每收到一帧，DMA 都会自动重新挂回这个缓冲，不需要再调。
+  * @note   之后每收到一帧（IDLE 或 DMA 满），ISR 会自动把字节搬进环形缓冲并重启 DMA，
+  *         不需要设备层再管。调度器启动前调用一次。
   */
-void BSP_UART_RegisterRx(BSP_UartPort_e port, uint8_t *buf, uint16_t cap);
+void BSP_UART_RegisterRx(BSP_UartPort_e port);
 
 /**
-  * @brief  查询并取走"新帧到达"标志（非阻塞），数据本身仍在设备层的缓冲里。
+  * @brief  从环形缓冲取出字节（非阻塞），拷到调用方缓冲。
   * @param  port 端口
-  * @param  len  返回本帧实际字节数
-  * @return 1 = 有一帧新数据；0 = 没有新帧
-  * @note   调用后标志自动清零。本函数顺带做"自愈"：接收若因任何原因停了会在这里重启，
+  * @param  dst  目标缓冲（调用方持有，函数返回后即可解析）
+  * @param  cap  dst 的容量
+  * @return 实际取出的字节数；0 = 没有新数据 / 参数非法 / 该口未注册
+  * @note   调用后已取出的字节从环形缓冲移除。返回的长度**不保证是整帧**：
+  *         可能不足一帧（断帧）、也可能是多帧粘在一起，拼接与扫帧由设备层负责。
+  *         本函数顺带做"自愈"：接收若因任何原因停了会在这里重启，
   *         所以任务要周期性地调它，不要只在想收数据时才调。
   */
-uint8_t BSP_UART_TakeFrame(BSP_UartPort_e port, uint16_t *len);
+uint16_t BSP_UART_Read(BSP_UartPort_e port, uint8_t *dst, uint16_t cap);
 
 /**
   * @brief  非阻塞发送一帧（中断方式）。
@@ -61,5 +54,36 @@ uint8_t BSP_UART_TakeFrame(BSP_UartPort_e port, uint16_t *len);
   * @return 1 = 已交给硬件发送；0 = 参数非法 / 上一帧还在发 / 启动失败
   */
 uint8_t BSP_UART_Send(BSP_UartPort_e port, const uint8_t *data, uint16_t len);
+
+/**
+  * @brief  读某口环形缓冲溢出丢弃的累计字节数（诊断用）。
+  * @note   正常应为 0。持续增长说明任务轮询太慢或对端发得太快，
+  *         需要加大 BSP_UART_RX_RING_SIZE 或缩短任务周期。
+  */
+uint32_t BSP_UART_GetDropped(BSP_UartPort_e port);
+
+/* ---------- 调试镜像（全局，watch 用，不参与业务逻辑） ---------- */
+
+/**
+ * @brief 每口接收状态的全局镜像，按端口下标访问。
+ *        端口下标：BSP_UART_1 = 0，BSP_UART_2 = 1，BSP_UART_3 = 2，**BSP_UART_6 = 3**。
+ *
+ *        上位机（USART6）没数据时的排查顺序：
+ *          g_dbg_uart_idle[3]    不涨 -> 物理层：TX/RX 接反、没共地、波特率不是 115200
+ *          g_dbg_uart_err[3]     在涨 -> 帧错误/溢出，多半是波特率或电平不对
+ *          g_dbg_uart_rxbytes[3] 涨得很慢 -> 上位机发帧周期太长
+ *          head 在涨、tail 不动 -> HostTask 没在跑（任务被饿死或没创建）
+ *          g_dbg_uart_dropped[3] > 0 -> 环形缓冲溢出，任务轮询太慢
+ *          g_dbg_uart_lastlen[3]     -> 最近一次 IDLE 收到的字节数（0xC1 帧应约 17）
+ */
+extern uint32_t g_dbg_uart_idle[BSP_UART_PORT_COUNT];    /**< IDLE 回调累计次数 */
+extern uint32_t g_dbg_uart_err[BSP_UART_PORT_COUNT];     /**< 串口错误回调累计次数（正常恒为 0） */
+extern uint32_t g_dbg_uart_rxbytes[BSP_UART_PORT_COUNT]; /**< 累计收到的字节数 */
+extern uint16_t g_dbg_uart_head[BSP_UART_PORT_COUNT];    /**< 环形缓冲写指针 */
+extern uint16_t g_dbg_uart_tail[BSP_UART_PORT_COUNT];    /**< 环形缓冲读指针 */
+extern uint32_t g_dbg_uart_dropped[BSP_UART_PORT_COUNT]; /**< 环满丢弃的累计字节数 */
+extern uint16_t g_dbg_uart_lastlen[BSP_UART_PORT_COUNT]; /**< 最近一次 IDLE 收到的字节数 */
+
+extern volatile uint32_t g_dbg_uart_restart_fail[BSP_UART_PORT_COUNT];
 
 #endif /* BSP_UART_H */

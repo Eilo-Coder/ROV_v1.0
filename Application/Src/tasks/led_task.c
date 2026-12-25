@@ -62,7 +62,7 @@
   *          对其它设备零影响。
   */
 #include "led_task.h"
-#include "cmsis_os2.h"
+#include "app_period.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "app_config.h"
@@ -255,33 +255,21 @@ typedef struct
   * @note   队列是 1 深邮箱，peek 失败（上游任务还没发过）时**沿用上一次的值**，
   *         初值全 0，所以上游任务还是 TODO 时不会误报，也不会把灯卡死。
   *
-  *         链路状态刻意读设备层的权威值，而不是队列快照：
-  *           - SbusMessageQueue 只在收到合法帧时才发布，**失联后不会刷新**，
-  *             拿它的 Connect 会永远停在 1；remote_control.ConnectState 才有超时判定。
-  *           - MiniPC_GetCtrl()->linked 由 MiniPC_Data_Check 的调用次数计时维护，
-  *             是唯一会随失联变 0 的地方。
+  *         链路状态由设备层按时间戳判断。灯光显示链路，电机还需有效的运动指令。
   */
 static void Led_ReadState(LedState_t *s)
 {
-    /* static：任务栈只有 512 字节，52 + 16 字节的快照放栈上偏紧；
-       本任务单实例、不可重入，static 安全。 */
-    static RovControl_t  ctrl = {0};
-    static PressureMsg_t prs  = {0};
-    uint8_t warning;
+    /* 显示实际放行状态，避免带杆上电但输出被拦截时误报正在运行。 */
+    static RovStatus_t status;
+    static PressureMsg_t prs;
+    (void)xQueuePeek(RovStatusQueueHandle, &status, 0);
+    (void)xQueuePeek(PressureMessageQueueHandle, &prs, 0);
+    s->mode = status.Mode;
+    s->status = status.Status;
+    uint8_t warning = status.Warning;
 
-    (void)xQueuePeek(RovControlQueueHandle,      &ctrl, 0);
-    (void)xQueuePeek(PressureMessageQueueHandle, &prs,  0);
-
-    s->mode   = ctrl.Mode;
-    s->status = App_RovGetStatus();
-
-    /* Warning 是整字节赋值（App_RovSetWarning 不是按位或），必须整体读 */
-    App_RovLock();
-    warning = App_RovGet()->Warning;
-    App_RovUnlock();
-
-    /* 压力计：connect_sta 非 0 表示数据链路异常 */
-    s->pressure_bad = ((prs.connect_sta != 0U) || ((warning & PressrueDisconnect) != 0U)) ? 1U : 0U;
+    /* 压力计：connect_sta 为 0 表示数据链路异常 */
+    s->pressure_bad = ((prs.connect_sta == 0U) || ((warning & PressrueDisconnect) != 0U)) ? 1U : 0U;
     s->imu_bad      = (((s->status & ImuInit) == 0U) || ((warning & ImuIniting) != 0U)) ? 1U : 0U;
     s->sbus_ok      = ((remote_control.ConnectState != 0U) && ((warning & RemoteDisconnect) == 0U)) ? 1U : 0U;
     s->minipc_ok    = (MiniPC_GetCtrl()->linked != 0U) ? 1U : 0U;
@@ -434,7 +422,6 @@ void LedTaskFunction(void *argument)
         }
 
         /* 用绝对时刻而不是相对延时：任务醒得晚了也不会累积漂移，帧长始终是精确的 2 s */
-        tick += PERIOD_LED_MS;
-        osDelayUntil(tick);
+        App_WaitNext(&tick, PERIOD_LED_MS);
     }
 }

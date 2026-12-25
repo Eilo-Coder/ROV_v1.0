@@ -28,6 +28,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 project(${CMAKE_PROJECT_NAME})
 message("Build type: " ${CMAKE_BUILD_TYPE})
 
+# 对照实验用：1 = 横移杆与偏航杆在混控中互换角色（默认 0）。
+option(MIX_SWAP_STRAFE_YAW "Swap strafe and yaw mixer coefficients" OFF)
+
 # Enable CMake support for ASM and C languages
 enable_language(C ASM)
 
@@ -99,6 +102,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add project symbols (macros)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined symbols
+    $<$<BOOL:${MIX_SWAP_STRAFE_YAW}>:MIX_SWAP_STRAFE_YAW=1>
 )
 
 # Remove wrong libob.a library dependency when using cpp files
@@ -111,4 +115,11 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     m
 
     # Add user defined libraries
+)
+
+# Keep the flash images in sync with the linked ELF.
+add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${CMAKE_PROJECT_NAME}> ${CMAKE_PROJECT_NAME}.bin
+    COMMAND ${CMAKE_OBJCOPY} -O ihex $<TARGET_FILE:${CMAKE_PROJECT_NAME}> ${CMAKE_PROJECT_NAME}.hex
+    VERBATIM
 )
