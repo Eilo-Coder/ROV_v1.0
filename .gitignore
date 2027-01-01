@@ -1,3 +1,38 @@
-build
+# ---- 构建产物 ----
+build/
+Debug/
+Release/
+Objects/
+Listings/
+
+# ---- 编译中间文件 ----
+*.o
+*.d
+*.obj
+*.lst
+
+# ---- 可执行与烧录文件 ----
+*.elf
+*.axf
+*.hex
+*.bin
+*.map
+*.s19
+
+# ---- 编辑器 / 工具本地状态 ----
 mx.scratch
 !.settings
+.settings/bundles-lock.store.json
+.settings/bundles.store.json
+.settings/bundles*.store.json
+.vscode/c_cpp_properties.json
+.vscode/browse.vc.db
+.vscode/ipch/
+
+# ---- 系统文件 ----
+Thumbs.db
+.DS_Store
+desktop.ini
+.vscode/launch.json
+.vscode/settings.json
+.vscode/tasks.json
